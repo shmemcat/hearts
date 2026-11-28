@@ -5,6 +5,7 @@ import containers from "@/styles/containers.module.css";
 import { Button } from "@/components/Buttons";
 import { HeartsLogo } from "@/components/HeartsLogo";
 import { Navbar } from "@/components/Navbar";
+import { ArtistSignatureLink } from "@/components/ArtistSignatureLink";
 import { motion } from "framer-motion";
 import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
 import { faCards } from "@fortawesome/pro-regular-svg-icons";
@@ -69,6 +70,7 @@ export default function Home() {
             >
                <FontAwesomeIcon icon={faCards} />
             </motion.a>
+            <ArtistSignatureLink />
          </main>
       </>
    );

@@ -17,6 +17,7 @@
 }
 
 .content-border-container {
+   position: relative;
    width: 1030px;
    min-height: 650px;
    margin: 0 auto;
@@ -70,6 +71,42 @@
 .cards-hub-link:focus-visible {
    outline: 2px solid currentColor;
    outline-offset: 3px;
+}
+
+.artist-signature-link {
+   position: absolute;
+   bottom: 16px;
+   right: 16px;
+   display: flex;
+   align-items: center;
+   justify-content: center;
+   width: 48px;
+   height: 48px;
+   border-radius: 8px;
+   color: var(--lightpink);
+   line-height: 1;
+   text-decoration: none;
+   transition: color 0.15s ease;
+}
+
+.artist-signature-link:hover,
+.artist-signature-link:focus-visible {
+   color: var(--hoverpink);
+}
+
+.artist-signature-link * {
+   transition: none;
+}
+
+.artist-signature-link:focus-visible {
+   outline: 2px solid currentColor;
+   outline-offset: 3px;
+}
+
+.artist-signature-link svg {
+   height: 34px;
+   width: auto;
+   display: block;
 }
 
 .title-container {
@@ -406,6 +443,12 @@
       position: fixed;
       bottom: calc(16px + env(safe-area-inset-bottom, 0px));
       left: calc(16px + env(safe-area-inset-left, 0px));
+   }
+
+   .content-border-container-menu .artist-signature-link {
+      position: fixed;
+      bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+      right: calc(16px + env(safe-area-inset-right, 0px));
    }
 
    .create-button-container {

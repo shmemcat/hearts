@@ -2,6 +2,7 @@ import React from "react";
 import containers from "@/styles/containers.module.css";
 import { Navbar } from "@/components/Navbar";
 import { HeartsLogo } from "@/components/HeartsLogo";
+import { ArtistSignatureLink } from "@/components/ArtistSignatureLink";
 import { motion } from "framer-motion";
 
 export type PageLayoutVariant = "default" | "menu";
@@ -32,7 +33,7 @@ export const PageLayout: React.FC<PageLayoutProps> = ({
    <div
       className={
          variant === "menu"
-            ? "w-full max-w-[1030px] mx-auto p-9 pb-[120px] box-border mt-5 mb-5 bg-transparent"
+            ? "relative w-full max-w-[1030px] mx-auto p-9 pb-[120px] box-border mt-5 mb-5 bg-transparent"
             : containers["content-border-container"]
       }
    >
@@ -54,5 +55,6 @@ export const PageLayout: React.FC<PageLayoutProps> = ({
          )}
          <div className={className ?? bodyContentClasses}>{children}</div>
       </motion.div>
+      <ArtistSignatureLink />
    </div>
 );
