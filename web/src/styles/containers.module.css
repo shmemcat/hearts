@@ -445,10 +445,8 @@
       left: calc(16px + env(safe-area-inset-left, 0px));
    }
 
-   .content-border-container-menu .artist-signature-link {
-      position: fixed;
-      bottom: calc(16px + env(safe-area-inset-bottom, 0px));
-      right: calc(16px + env(safe-area-inset-right, 0px));
+   .artist-signature-link {
+      display: none;
    }
 
    .create-button-container {
