@@ -14,7 +14,7 @@ from flask import Blueprint, request, jsonify, current_app
 from hearts_server.extensions import db
 from hearts_server.game.card import Card
 from hearts_server.game.runner import GameRunner
-from hearts_server.ai.factory import create_strategies
+from hearts_server.ai.factory import VALID_DIFFICULTIES, create_strategies
 from hearts_server.jwt_utils import get_current_user
 from hearts_server.models import ActiveGame, UserStats
 from hearts_server.stats_routes import _valid_utc_offset
@@ -115,7 +115,16 @@ def start_game():
     utc_offset_minutes = data.get("utc_offset_minutes")
     if utc_offset_minutes is not None and not _valid_utc_offset(utc_offset_minutes):
         return jsonify({"error": "Invalid local time offset"}), 400
-    difficulty = data.get("difficulty", "easy")
+    raw_difficulty = data.get("difficulty", "easy")
+    difficulty = (
+        raw_difficulty.lower().strip()
+        if isinstance(raw_difficulty, str) and raw_difficulty.strip()
+        else "easy"
+        if raw_difficulty is None or raw_difficulty == ""
+        else ""
+    )
+    if difficulty not in VALID_DIFFICULTIES:
+        return jsonify({"error": "Invalid difficulty"}), 400
     user = get_current_user()
     key = principal(user.id if user else None)
     check_creation(key, open_games(key))
@@ -158,6 +167,16 @@ def get_active_game():
     return jsonify({"game_id": row.game_id if row else None})
 
 
+def _is_your_turn(data: dict, seat: int, is_multiplayer: bool) -> bool:
+    state = data.get("state", {})
+    if state.get("phase") == "passing":
+        if is_multiplayer:
+            pending = data.get("pending_passes", {})
+            return str(seat) not in pending and seat not in pending
+        return True
+    return state.get("whose_turn") == seat
+
+
 @games_bp.get("/saved")
 def saved_games():
     import json
@@ -179,9 +198,10 @@ def saved_games():
                 continue
         elif row.user_id != user.id:
             continue
+        seat_idx = mine if mine is not None else 0
         item = dict(id=row.game_id, multiplayer=row.is_multiplayer, code=row.lobby_code,
                     difficulty=row.difficulty, round=state.get("round", 1), scores=state.get("scores", []),
-                    your_turn=state.get("whose_turn") == (mine if mine is not None else 0))
+                    your_turn=_is_your_turn(data, seat_idx, row.is_multiplayer))
         if mine is not None:
             item.update(player_token=data["seats"][mine].get("player_token"), seat=mine)
         games.append(item)
@@ -228,9 +248,10 @@ def saved_guest_games():
                          and not s.get("user_id") and s.get("is_human") and not s.get("conceded")), None)
             if mine is None:
                 continue
+        seat_idx = mine if mine is not None else 0
         games.append(dict(id=row.game_id, multiplayer=row.is_multiplayer, code=row.lobby_code, difficulty=row.difficulty,
                           round=state.get("round", 1), scores=state.get("scores", []), seat=mine,
-                          your_turn=state.get("whose_turn") == (mine if mine is not None else 0),
+                          your_turn=_is_your_turn(data, seat_idx, row.is_multiplayer),
                           player_token=value.get("token") if row.is_multiplayer else None))
     response = jsonify(games=games)
     response.headers["Cache-Control"] = "no-store"
@@ -320,11 +341,15 @@ def concede_game(game_id: str):
     runner = _get_runner(game_id)
     if runner is None:
         return jsonify({"error": "Game not found"}), 404
+    if runner.state.game_over:
+        return jsonify({"error": "Game has already ended"}), 409
 
     newly_unlocked: list[str] = []
     active_game = ActiveGame.query.filter_by(game_id=game_id, is_multiplayer=False).first()
 
     user = get_current_user()
+    if active_game and active_game.user_id is not None and (not user or active_game.user_id != user.id):
+        return jsonify({"error": "This game belongs to another player."}), 403
     if user:
         stats = UserStats.query.filter_by(user_id=user.id).first()
         if not stats:

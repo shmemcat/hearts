@@ -42,7 +42,10 @@ import {
    onError as onMultiError,
    onAchievementsUnlocked as onMultiAchievementsUnlocked,
    onPlayAgainStarted as onMultiPlayAgainStarted,
+   onHostChanged as onMultiHostChanged,
+   onDisconnect as onMultiDisconnect,
 } from "@/lib/multiplayerSocket";
+import { COOKIE_SESSION } from "@/lib/sharedAccount";
 import { reorderSlotsForTableLayout, getShortName } from "@/lib/playUtils";
 import type { CurrentTrickSlot, GameState, PlayEvent } from "@/types/game";
 import {
@@ -77,7 +80,9 @@ export default function MultiPlayPage() {
 
 function MultiplayerGame({ gameId }: { gameId: string }) {
    const isMobile = useIsMobile();
-   const { token: jwtToken } = useAuth();
+   const { token: jwtToken, status: authStatus } = useAuth();
+   const socketAuthToken =
+      jwtToken && jwtToken !== COOKIE_SESSION ? jwtToken : null;
    const { play: playSound } = useSound();
    const { addToast } = useToast();
    const navigate = useNavigate();
@@ -97,6 +102,12 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
    const [loading, setLoading] = useState(true);
    const [state, setState] = useState<GameState | null>(null);
    const [error, setError] = useState<string | null>(null);
+   const [hostSeatOverride, setHostSeatOverride] = useState<number | null>(
+      null
+   );
+   useEffect(() => {
+      setHostSeatOverride(null);
+   }, [gameId]);
    const [leavingLobby, setLeavingLobby] = useState(false);
    const [leaveError, setLeaveError] = useState<string | null>(null);
    const handleLeaveLobby = async () => {
@@ -162,6 +173,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
    // ── Refs ─────────────────────────────────────────────────────────
    const pendingStateRef = useRef<GameState | null>(null);
    const lastHumanCardRef = useRef<string | null>(null);
+   const playInFlightRef = useRef(false);
    const stateRef = useRef(state);
    stateRef.current = state;
    const mySeatRef = useRef(liveSeat);
@@ -257,6 +269,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
                ).length;
                if (zeroCount === 1 && twentySixCount === 3) {
                   const shooterIdx = deltas.indexOf(0);
+                  moonOverlayActiveRef.current = true;
                   setShootTheMoon({
                      shooterIndex: shooterIdx,
                      deltas,
@@ -388,7 +401,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       setSlots,
       reset,
       isActive,
-   } = usePlayQueue({ onIdle });
+   } = usePlayQueue({ onIdle, humanSeat: mySeat });
 
    const resetRef = useRef(reset);
    resetRef.current = reset;
@@ -407,8 +420,8 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
 
    // ── WebSocket connect / disconnect ─────────────────────────────────
    useEffect(() => {
-      if (!gameId) return;
-      connectMulti(gameId, playerToken, jwtToken);
+      if (!gameId || authStatus === "loading") return;
+      connectMulti(gameId, playerToken, socketAuthToken);
 
       const retryTimer = setTimeout(() => {
          if (loadingRef.current) {
@@ -418,9 +431,10 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
 
       return () => {
          clearTimeout(retryTimer);
+         playInFlightRef.current = false;
          disconnectMulti();
       };
-   }, [gameId, playerToken, jwtToken]);
+   }, [gameId, playerToken, socketAuthToken, authStatus]);
 
    // ── WebSocket subscriptions ────────────────────────────────────────
    useEffect(() => {
@@ -428,6 +442,11 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
 
       const unsubState = onMultiState((data: GameState) => {
          lastSocketEventRef.current = Date.now();
+         playInFlightRef.current = false;
+         setError(null);
+         if (data.host_seat !== undefined) {
+            setHostSeatOverride(null);
+         }
          if (loadingRef.current) {
             setLoading(false);
             setState(data);
@@ -437,6 +456,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
             setPassSubmitted(data.pass_submitted ?? false);
             if (data.phase === "playing" && data.current_trick) {
                const slots: CurrentTrickSlot[] = [null, null, null, null];
+               const plays: PlayEvent[] = [];
                for (const s of data.current_trick) {
                   if (
                      s &&
@@ -445,9 +465,10 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
                      s.player_index < 4
                   ) {
                      slots[s.player_index] = s;
+                     plays.push(s);
                   }
                }
-               setSlots(slots);
+               setSlots(slots, plays);
             }
             setRoundBanner({ round: data.round });
             animationHoldRef.current = true;
@@ -526,14 +547,32 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       });
 
       const unsubTerminated = onMultiGameTerminated(() => {
+         playInFlightRef.current = false;
          setTerminated(true);
          localStorage.removeItem(MP_TOKEN_KEY(gameId));
          localStorage.removeItem(MP_SEAT_KEY(gameId));
       });
 
       const unsubGameOver = onMultiGameOver((data: GameState) => {
+         playInFlightRef.current = false;
+         if (data.host_seat !== undefined) {
+            setHostSeatOverride(null);
+         }
          if (!pendingStateRef.current) {
-            pendingStateRef.current = data;
+            const current = stateRef.current;
+            pendingStateRef.current =
+               current && data.my_seat == null && current.my_seat != null
+                  ? {
+                       ...data,
+                       my_seat: current.my_seat,
+                       is_host: data.is_host ?? current.is_host,
+                       host_seat: data.host_seat ?? current.host_seat,
+                       players: data.players.map((p, i) => ({
+                          ...p,
+                          host: p.host ?? current.players[i]?.host,
+                       })),
+                    }
+                  : data;
          }
          if (!isActive() && !animationHoldRef.current) {
             applyPendingRef.current();
@@ -548,7 +587,19 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       });
 
       const unsubError = onMultiError((msg: string) => {
+         playInFlightRef.current = false;
          setError(msg);
+         if (loadingRef.current) {
+            setLoading(false);
+         }
+      });
+
+      const unsubHostChanged = onMultiHostChanged((data) => {
+         setHostSeatOverride(data.host_seat);
+      });
+
+      const unsubDisconnect = onMultiDisconnect(() => {
+         playInFlightRef.current = false;
       });
 
       const unsubAchievements = onMultiAchievementsUnlocked((data) => {
@@ -595,6 +646,8 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          unsubTerminated();
          unsubGameOver();
          unsubError();
+         unsubHostChanged();
+         unsubDisconnect();
          unsubAchievements();
          unsubPlayAgain();
       };
@@ -747,11 +800,16 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
    const prevSlotsRef = useRef(displaySlots);
    useEffect(() => {
       const prev = prevSlotsRef.current;
-      const appeared = displaySlots.some(
+      const newSlots = displaySlots.filter(
          (s, i) => s != null && prev[i] == null
       );
       prevSlotsRef.current = displaySlots;
-      if (appeared) playSoundRef.current("cardSlide");
+      if (newSlots.length === 0) return;
+      if (newSlots.some((s) => s!.card.toLowerCase() === "qs")) {
+         playSoundRef.current("queenThrown");
+      } else {
+         playSoundRef.current("cardSlide");
+      }
    }, [displaySlots]);
 
    useEffect(() => {
@@ -764,8 +822,8 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
    }, [trickResult]);
 
    useEffect(() => {
-      if (roundSummary) playSoundRef.current("roundEnd");
-   }, [roundSummary]);
+      if (roundSummary && !shootTheMoon) playSoundRef.current("roundEnd");
+   }, [roundSummary, shootTheMoon]);
 
    const gameOverSoundRef = useRef(false);
    useEffect(() => {
@@ -1080,8 +1138,10 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
 
          // Our turn → clear any premove and play normally
          setPremoveCard(null);
+         if (playInFlightRef.current) return;
          if (!state.legal_plays.includes(code)) return;
 
+         playInFlightRef.current = true;
          showImmediately({
             player_index: mySeat!,
             card: code,
@@ -1133,12 +1193,13 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       if (passTransition || noPassHold) return;
 
       const code = premoveCardRef.current;
-      if (!code) return;
+      if (!code || playInFlightRef.current) return;
 
       setPremoveCard(null);
 
       if (!stateLegalPlays?.includes(code)) return;
 
+      playInFlightRef.current = true;
       showImmediately({ player_index: mySeat, card: code });
       lastHumanCardRef.current = code;
 
@@ -1279,6 +1340,17 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
    const showPassUI =
       state?.phase === "passing" && !passSubmitted && !isSpectator && !conceded;
    const effectiveMySeat = mySeat ?? 0;
+   const isHost =
+      !conceded &&
+      !isSpectator &&
+      mySeat !== null &&
+      (hostSeatOverride !== null
+         ? hostSeatOverride === mySeat
+         : state?.is_host ??
+           state?.players[mySeat]?.host ??
+           (state?.host_seat != null
+              ? state.host_seat === mySeat
+              : mySeat === 0));
 
    const showHeartsOnSeats =
       state?.phase === "playing" && !roundSummary && !state?.game_over;
@@ -1387,6 +1459,11 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
                   )}
                   {!roundSummary && isMobile && (
                      <InfoButton onClick={() => setInfoModalOpen(true)} />
+                  )}
+                  {error && (
+                     <p className="text-red-600 text-sm" role="alert">
+                        {error}
+                     </p>
                   )}
                   {infoModalOpen && (
                      <InfoModal
@@ -1784,31 +1861,28 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
                               className="text-sm opacity-60"
                               style={{ textAlign: "center" }}
                            >
-                              {mySeat === 0
+                              {isHost
                                  ? 'To make a new lobby with the same players, click "Play Again"'
                                  : "To play again, stay on this page"}
                            </p>
                         )}
                         <ButtonGroup padding="tight">
+                           {lobbyCode && isHost && (
+                              <Link
+                                 to={`/game/lobby/${lobbyCode}`}
+                                 onClick={(event) => {
+                                    if (leavingLobby) event.preventDefault();
+                                 }}
+                              >
+                                 <Button
+                                    name="Play Again"
+                                    disabled={leavingLobby}
+                                    style={{ width: "250px" }}
+                                 />
+                              </Link>
+                           )}
                            {lobbyCode &&
-                              mySeat === 0 &&
-                              !conceded &&
-                              !isSpectator && (
-                                 <Link
-                                    to={`/game/lobby/${lobbyCode}`}
-                                    onClick={(event) => {
-                                       if (leavingLobby) event.preventDefault();
-                                    }}
-                                 >
-                                    <Button
-                                       name="Play Again"
-                                       disabled={leavingLobby}
-                                       style={{ width: "250px" }}
-                                    />
-                                 </Link>
-                              )}
-                           {lobbyCode &&
-                              mySeat !== 0 &&
+                              !isHost &&
                               !conceded &&
                               !isSpectator && (
                                  <span title="Ask host to start new game">
@@ -1834,7 +1908,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          </PageLayout>
 
          {/* Round summary overlay */}
-         {roundSummary && (
+         {roundSummary && !shootTheMoon && (
             <RoundSummaryOverlay
                summary={roundSummary}
                mySeatIndex={conceded || isSpectator ? -1 : mySeat ?? 0}

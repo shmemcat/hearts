@@ -9,6 +9,9 @@ from hearts_server.ai.medium_ai import MediumPassStrategy, MediumPlayStrategy
 from hearts_server.ai.hard_ai import HardPassStrategy, HardPlayStrategy
 
 
+VALID_DIFFICULTIES = frozenset({"easy", "medium", "hard", "harder", "hardest"})
+
+
 def create_strategies(
     difficulty: str = "easy",
     rng: Optional[random.Random] = None,

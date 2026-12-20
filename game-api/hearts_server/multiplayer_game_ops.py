@@ -9,7 +9,7 @@ and pass it through.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from hearts_server.multiplayer_runner import MultiplayerRunner
 
@@ -25,6 +25,7 @@ class GameOps:
     save_to_db: Callable  # (game_id, runner, **kw) -> None
     cancel_all_idle_timers: Callable  # (game_id) -> None
     on_game_complete: Callable  # (game_id, runner, socketio) -> None
+    game_over_state: Optional[Callable] = None  # (game_id, runner) -> dict
 
 
 def make_game_callbacks(game_id: str, runner: MultiplayerRunner, ops: GameOps):
@@ -46,10 +47,16 @@ def make_game_callbacks(game_id: str, runner: MultiplayerRunner, ops: GameOps):
             ops.on_game_complete(game_id, runner, ops.socketio)
             return
         ops.emit_state_to_all(game_id, runner, ops.socketio)
+        runner._last_round_ended = False
         if runner.state.game_over:
+            game_over_payload = (
+                ops.game_over_state(game_id, runner)
+                if ops.game_over_state is not None
+                else runner.get_state_for_spectator()
+            )
             ops.socketio.emit(
                 "game_over",
-                runner.get_state_for_spectator(),
+                game_over_payload,
                 room=ops.room(game_id),
                 namespace="/multi",
             )

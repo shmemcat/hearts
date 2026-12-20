@@ -32,6 +32,11 @@ def test_solo_uses_local_start_hour(auth_client, offset, hour, minute, expected)
     _, token = _create_user_and_token(auth_client)
     headers = auth_headers(token)
     game_id = auth_client.post("/games/start", json={}, headers=headers).json["game_id"]
+    runner = game_routes._get_runner(game_id)
+    runner._state = replace(
+        runner.state, game_over=True, scores=(25, 40, 60, 100), winner_index=0
+    )
+    game_routes._save_to_db(game_id, runner)
     row = ActiveGame.query.filter_by(game_id=game_id).one()
     row.created_at = datetime(2026, 6, 10, hour, minute) + timedelta(minutes=offset)
     db.session.commit()
@@ -183,6 +188,9 @@ def test_solo_resume_retains_start_offset_across_clock_changes(
     game_routes.reset_store()
     runner = game_routes._get_runner(game_id)
     assert runner.utc_offset_minutes == start_offset
+    runner._state = replace(
+        runner.state, game_over=True, scores=(25, 40, 60, 100), winner_index=0
+    )
     game_routes._save_to_db(game_id, runner)
     payload = auth_client.post(
         "/stats/record",

@@ -260,6 +260,10 @@ def record_game():
     if not game_id or final_score is None:
         return jsonify({"error": "game_id and final_score are required"}), 400
 
+    utc_offset_minutes = data.get("utc_offset_minutes")
+    if utc_offset_minutes is not None and not _valid_utc_offset(utc_offset_minutes):
+        return jsonify({"error": "Invalid local time offset"}), 400
+
     try:
         final_score = int(final_score)
         moon_shot_count = int(moon_shot_count)
@@ -276,8 +280,26 @@ def record_game():
     receipt = data_for(active_game)
     if active_game and active_game.user_id not in (None, g.current_user.id):
         return jsonify(error="This game belongs to another player."), 403
+    my_mp_seat = None
+    if active_game and active_game.is_multiplayer:
+        seats = receipt.get("seats")
+        if isinstance(seats, list):
+            my_mp_seat = next(
+                (
+                    i
+                    for i, seat in enumerate(seats)
+                    if seat.get("user_id") == g.current_user.id
+                    and seat.get("is_human")
+                    and not seat.get("conceded")
+                ),
+                None,
+            )
+            if my_mp_seat is None:
+                return jsonify(error="You are not an active player in this game."), 403
     if receipt.get("_closed") in ("conceded", "cancelled"):
         return jsonify(error="This game closed without being completed."), 409
+    if active_game and not receipt.get("state", {}).get("game_over"):
+        return jsonify(error="This game has not finished."), 409
     if g.current_user.id in receipt.get("_recorded_users", []) or (
         active_game is None and dedup_key in _recorded_games
     ):
@@ -341,9 +363,35 @@ def record_game():
             200,
         )
     active_game = ActiveGame.query.filter_by(game_id=game_id).first()
-    difficulty = (
-        active_game.difficulty if active_game else (data.get("difficulty") or "easy")
-    )
+    if active_game:
+        difficulty = (
+            "multiplayer" if active_game.is_multiplayer else active_game.difficulty
+        )
+        saved_state = receipt.get("state", {})
+        saved_scores = saved_state.get("scores")
+        seat_idx = my_mp_seat if active_game.is_multiplayer and my_mp_seat is not None else 0
+        if isinstance(saved_scores, list) and len(saved_scores) == 4:
+            all_scores = [int(s) for s in saved_scores]
+            final_score = all_scores[seat_idx]
+            min_score = min(all_scores)
+            winners = [i for i, s in enumerate(all_scores) if s == min_score]
+            won = seat_idx in winners and len(winners) == 1
+        if isinstance(saved_state.get("round"), int) and saved_state["round"] > 0:
+            round_count = saved_state["round"]
+        if active_game.is_multiplayer and my_mp_seat is not None:
+            moon_shot_count = int(
+                receipt.get("moon_shots", {}).get(str(my_mp_seat), 0)
+            )
+            hearts_broken_count = int(
+                receipt.get("hearts_broken_count", {}).get(str(my_mp_seat), 0)
+            )
+        else:
+            if "human_moon_shots" in receipt:
+                moon_shot_count = int(receipt.get("human_moon_shots") or 0)
+            if "human_hearts_broken" in receipt:
+                hearts_broken_count = int(receipt.get("human_hearts_broken") or 0)
+    else:
+        difficulty = data.get("difficulty") or "easy"
     started_after_midnight = False
     started_early_morning = False
     is_valentines = False
@@ -354,10 +402,13 @@ def record_game():
     is_halloween = False
     is_thanksgiving = False
     is_christmas = False
-    utc_offset_minutes = data.get("utc_offset_minutes")
     if active_game and active_game.created_at:
-        if not active_game.is_multiplayer:
-            saved_offset = json.loads(active_game.state_json).get("utc_offset_minutes")
+        if active_game.is_multiplayer and my_mp_seat is not None:
+            seat_offset = receipt.get("seats", [])[my_mp_seat].get("utc_offset_minutes")
+            if _valid_utc_offset(seat_offset):
+                utc_offset_minutes = seat_offset
+        elif not active_game.is_multiplayer:
+            saved_offset = receipt.get("utc_offset_minutes")
             if _valid_utc_offset(saved_offset):
                 utc_offset_minutes = saved_offset
         utc_dt = active_game.created_at.replace(tzinfo=timezone.utc)

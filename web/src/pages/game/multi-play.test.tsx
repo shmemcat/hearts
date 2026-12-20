@@ -23,15 +23,28 @@ const mocks = vi.hoisted(() => ({
    trick: null as (() => void) | null,
    again: null as ((data: GameStartedEvent) => void) | null,
    terminated: null as (() => void) | null,
+   gameOver: null as ((data: GameState) => void) | null,
+   error: null as ((msg: string) => void) | null,
+   hostChanged: null as ((data: { host_seat: number | null }) => void) | null,
+   disconnected: null as (() => void) | null,
+   auth: {
+      token: null as string | null,
+      user: null as { id: string; email: string } | null,
+      status: "unauthenticated" as
+         | "loading"
+         | "authenticated"
+         | "unauthenticated",
+   },
    sound: vi.fn(),
    connect: vi.fn(),
+   sendPlay: vi.fn(),
    leave: vi.fn(),
 }));
 
 vi.mock("@/lib/multiplayerSocket", () => ({
    connectMulti: mocks.connect,
    disconnect: vi.fn(),
-   sendPlay: vi.fn(),
+   sendPlay: mocks.sendPlay,
    sendPass: vi.fn(),
    sendConcede: vi.fn(),
    sendRequestState: vi.fn(),
@@ -58,12 +71,26 @@ vi.mock("@/lib/multiplayerSocket", () => ({
       mocks.terminated = cb;
       return vi.fn();
    },
-   onGameOver: vi.fn(() => vi.fn()),
-   onError: vi.fn(() => vi.fn()),
+   onGameOver: (cb: typeof mocks.gameOver) => {
+      mocks.gameOver = cb;
+      return vi.fn();
+   },
+   onError: (cb: typeof mocks.error) => {
+      mocks.error = cb;
+      return vi.fn();
+   },
+   onHostChanged: (cb: typeof mocks.hostChanged) => {
+      mocks.hostChanged = cb;
+      return vi.fn();
+   },
+   onDisconnect: (cb: typeof mocks.disconnected) => {
+      mocks.disconnected = cb;
+      return vi.fn();
+   },
    onAchievementsUnlocked: vi.fn(() => vi.fn()),
 }));
 vi.mock("@/context/AuthContext", () => ({
-   useAuth: () => ({ token: null, user: null }),
+   useAuth: () => mocks.auth,
 }));
 vi.mock("@/lib/lobbySocket", () => ({ leaveLobby: mocks.leave }));
 vi.mock("@/context/SoundContext", () => ({
@@ -151,6 +178,7 @@ function playTrick() {
 beforeEach(() => {
    vi.useFakeTimers();
    vi.clearAllMocks();
+   mocks.auth = { token: null, user: null, status: "unauthenticated" };
    mocks.leave.mockReset();
    mocks.leave.mockResolvedValue(undefined);
    localStorage.setItem("hearts_mp_token_first", "player-token");
@@ -371,4 +399,189 @@ it("applies the completed pass before the initial banner reveals the hand", () =
    tick(DEAL_HAND_MS);
    expect(screen.getByTestId("hand")).toHaveTextContent("3d4d6d");
    expect(screen.queryByText("2c")).not.toBeInTheDocument();
+});
+
+it("enables Play Again for a migrated host on seat 2 and updates live on host_changed", () => {
+   localStorage.setItem("hearts_mp_seat_first", "2");
+   start({
+      game_over: true,
+      winner_index: 2,
+      my_seat: 2,
+      is_host: true,
+      host_seat: 2,
+      my_hand: [],
+      human_hand: [],
+   });
+   expect(
+      screen.getByRole("button", { name: "Play Again" })
+   ).toBeInTheDocument();
+
+   act(() => mocks.hostChanged?.({ host_seat: 1 }));
+   expect(
+      screen.getByRole("button", { name: "Waiting for Host..." })
+   ).toBeDisabled();
+});
+
+it("keeps Play Again enabled for a migrated host on seat 2 when game_over follows state", () => {
+   localStorage.setItem("hearts_mp_seat_first", "2");
+   start({
+      my_seat: 2,
+      is_host: true,
+      host_seat: 2,
+      players: [
+         { name: "Alice (Bot)", score: 20, card_count: 1, host: false },
+         { name: "Bob", score: 30, card_count: 1, host: false },
+         { name: "Carol", score: 10, card_count: 1, host: true },
+         { name: "Dave", score: 90, card_count: 1, host: false },
+      ],
+   });
+   emitState({
+      game_over: true,
+      winner_index: 2,
+      my_seat: 2,
+      is_host: true,
+      host_seat: 2,
+      my_hand: [],
+      human_hand: [],
+      players: [
+         { name: "Alice (Bot)", score: 20, card_count: 0, host: false },
+         { name: "Bob", score: 30, card_count: 0, host: false },
+         { name: "Carol", score: 10, card_count: 0, host: true },
+         { name: "Dave", score: 105, card_count: 0, host: false },
+      ],
+   });
+   // Room-wide game_over event (spectator shape, my_seat=null) arrives immediately after state.
+   act(() =>
+      mocks.gameOver?.(
+         createMockGameState({
+            game_over: true,
+            winner_index: 2,
+            my_seat: null,
+            host_seat: 2,
+            my_hand: [],
+            human_hand: [],
+            players: [
+               { name: "Alice (Bot)", score: 20, card_count: 0, host: false },
+               { name: "Bob", score: 30, card_count: 0, host: false },
+               { name: "Carol", score: 10, card_count: 0, host: true },
+               { name: "Dave", score: 105, card_count: 0, host: false },
+            ],
+         })
+      )
+   );
+   expect(
+      screen.getByRole("button", { name: "Play Again" })
+   ).toBeInTheDocument();
+});
+
+it("clears loading skeleton on pre-load socket errors and displays post-load errors", () => {
+   render(
+      <HelmetProvider>
+         <MemoryRouter initialEntries={["/game/multi-play?game_id=first"]}>
+            <MultiPlayPage />
+         </MemoryRouter>
+      </HelmetProvider>
+   );
+   act(() => mocks.error?.("Game not found"));
+   expect(screen.getByRole("alert")).toHaveTextContent("Game not found");
+
+   emitState();
+   tick(ROUND_BANNER_MS);
+   tick(DEAL_HAND_MS);
+   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+   act(() => mocks.error?.("Illegal play"));
+   expect(screen.getByRole("alert")).toHaveTextContent("Illegal play");
+});
+
+it("blocks duplicate card plays synchronously until server responds or errors", () => {
+   start({
+      my_seat: 1,
+      whose_turn: 1,
+      my_hand: ["2c", "5d"],
+      human_hand: ["2c", "5d"],
+      legal_plays: ["2c", "5d"],
+   });
+   fireEvent.click(screen.getByText("2c"));
+   fireEvent.click(screen.getByText("5d"));
+   expect(mocks.sendPlay).toHaveBeenCalledTimes(1);
+   expect(mocks.sendPlay).toHaveBeenCalledWith("2c");
+
+   // Error clears the in-flight guard so the player can retry after recovery.
+   act(() => mocks.error?.("Temporary error"));
+   emitState({
+      my_seat: 1,
+      whose_turn: 1,
+      my_hand: ["5d"],
+      human_hand: ["5d"],
+      legal_plays: ["5d"],
+   });
+   fireEvent.click(screen.getByText("5d"));
+   expect(mocks.sendPlay).toHaveBeenCalledTimes(2);
+});
+
+it("waits for auth loading and never sends cards-session sentinel as auth_token", () => {
+   mocks.auth = { token: null, user: null, status: "loading" };
+   const { rerender } = render(
+      <HelmetProvider>
+         <MemoryRouter initialEntries={["/game/multi-play?game_id=first"]}>
+            <MultiPlayPage />
+         </MemoryRouter>
+      </HelmetProvider>
+   );
+   expect(mocks.connect).not.toHaveBeenCalled();
+
+   mocks.auth = {
+      token: "cards-session",
+      user: { id: "42", email: "alice@example.com" },
+      status: "authenticated",
+   };
+   rerender(
+      <HelmetProvider>
+         <MemoryRouter initialEntries={["/game/multi-play?game_id=first"]}>
+            <MultiPlayPage />
+         </MemoryRouter>
+      </HelmetProvider>
+   );
+   expect(mocks.connect).toHaveBeenCalledTimes(1);
+   expect(mocks.connect).toHaveBeenCalledWith("first", "player-token", null);
+});
+
+it("shows ShootTheMoonOverlay before RoundSummaryOverlay instead of stacking them", () => {
+   start({
+      round: 1,
+      players: [
+         { name: "Alice", score: 0, card_count: 1 },
+         { name: "Bob", score: 0, card_count: 1 },
+         { name: "Carol", score: 0, card_count: 1 },
+         { name: "Dave", score: 0, card_count: 1 },
+      ],
+   });
+   emitState({
+      round: 2,
+      round_just_ended: true,
+      phase: "passing",
+      players: [
+         { name: "Alice", score: 0, card_count: 13 },
+         { name: "Bob", score: 26, card_count: 13 },
+         { name: "Carol", score: 26, card_count: 13 },
+         { name: "Dave", score: 26, card_count: 13 },
+      ],
+   });
+   tick(BADGE_LINGER_MS);
+
+   // ShootTheMoonOverlay is shown first; RoundSummaryOverlay is NOT stacked behind it.
+   expect(screen.getByText(/shot the moon/i)).toBeInTheDocument();
+   expect(screen.queryByText(/Round 1 Complete/i)).not.toBeInTheDocument();
+
+   fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+   expect(screen.getByText(/Round 1 Complete/i)).toBeInTheDocument();
+});
+
+it("plays queenThrown SFX when Qs appears on the multiplayer table", () => {
+   start();
+   mocks.sound.mockClear();
+   act(() => mocks.play?.({ player_index: 3, card: "Qs" }));
+   tick(CARD_DELAY_MS);
+   expect(mocks.sound).toHaveBeenCalledWith("queenThrown");
 });

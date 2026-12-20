@@ -12,6 +12,7 @@ from typing import Dict, Optional, Tuple
 from flask import request
 from flask_socketio import emit, join_room, leave_room
 
+from hearts_server.ai.factory import VALID_DIFFICULTIES
 from hearts_server.lobby import (
     Lobby,
     get_lobby,
@@ -297,6 +298,14 @@ def register_lobby_socket(socketio, app):
             socketio.emit("lobby_closed", {}, room=f"lobby:{code}", namespace="/lobby")
         else:
             _broadcast_lobby_update(lobby)
+            if lobby.previous_game_id:
+                host_seat = lobby.player_tokens.get(lobby.host_token)
+                socketio.emit(
+                    "host_changed",
+                    {"host_seat": host_seat},
+                    room=f"game:{lobby.previous_game_id}",
+                    namespace="/multi",
+                )
 
         _sid_to_lobby[request.sid] = (code, None)
 
@@ -343,9 +352,19 @@ def register_lobby_socket(socketio, app):
             )
             return
 
-        difficulty = (
+        raw_difficulty = (
             data.get("difficulty") if isinstance(data, dict) else "easy"
-        ) or "easy"
+        )
+        difficulty = (
+            raw_difficulty.lower().strip()
+            if isinstance(raw_difficulty, str) and raw_difficulty.strip()
+            else "easy"
+            if raw_difficulty is None or raw_difficulty == ""
+            else ""
+        )
+        if difficulty not in VALID_DIFFICULTIES:
+            emit("error", {"message": "Invalid difficulty"}, namespace="/lobby")
+            return
 
         try:
             from hearts_server.game_limits import check_creation, ensure_capacity, open_games

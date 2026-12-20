@@ -203,8 +203,38 @@ def _cancel_all_idle_timers(game_id: str) -> None:
                 t.cancel()
 
 
+def _host_seat_index(game_id: str, runner: MultiplayerRunner) -> Optional[int]:
+    """Resolve the current or successor host seat among active human players."""
+    row = ActiveGame.query.filter_by(game_id=game_id, is_multiplayer=True).first()
+    lobby = get_lobby(row.lobby_code) if row and row.lobby_code else None
+    if lobby is not None:
+        host_idx = lobby.player_tokens.get(lobby.host_token)
+        if host_idx is not None and 0 <= host_idx < 4 and runner.is_active_human(host_idx):
+            return host_idx
+        for token, idx in lobby.player_tokens.items():
+            if 0 <= idx < 4 and runner.is_active_human(idx):
+                return idx
+    for i in range(4):
+        if runner.is_active_human(i):
+            return i
+    return None
+
+
+def _attach_host_metadata(
+    state: Dict[str, Any], host_seat: Optional[int], seat_index: Optional[int]
+) -> Dict[str, Any]:
+    for i, player in enumerate(state.get("players", [])):
+        player["host"] = host_seat is not None and i == host_seat
+    state["host_seat"] = host_seat
+    state["is_host"] = (
+        seat_index is not None and host_seat is not None and seat_index == host_seat
+    )
+    return state
+
+
 def _emit_state_to_all(game_id: str, runner: MultiplayerRunner, socketio) -> None:
     """Send personalized state to each connected player and public state to spectators."""
+    host_seat = _host_seat_index(game_id, runner)
     for token, sid in list(_token_to_sid.items()):
         info = _sid_to_game.get(sid)
         if info is None or info.get("game_id") != game_id:
@@ -213,14 +243,18 @@ def _emit_state_to_all(game_id: str, runner: MultiplayerRunner, socketio) -> Non
         if seat is not None:
             socketio.emit(
                 "state",
-                runner.get_state_for_player(seat),
+                _attach_host_metadata(
+                    runner.get_state_for_player(seat), host_seat, seat
+                ),
                 to=sid,
                 namespace="/multi",
             )
 
     spectators = _spectator_sids.get(game_id, set())
     if spectators:
-        spec_state = runner.get_state_for_spectator()
+        spec_state = _attach_host_metadata(
+            runner.get_state_for_spectator(), host_seat, None
+        )
         for sid in list(spectators):
             socketio.emit("state", spec_state, to=sid, namespace="/multi")
 
@@ -341,6 +375,7 @@ def _on_game_complete(game_id: str, runner: MultiplayerRunner, socketio) -> None
                 "spooky": us.spooky,
                 "thankful": us.thankful,
                 "christmas_spirit": us.christmas_spirit,
+                "biggest_loser": us.biggest_loser,
             }
 
             us.games_played += 1
@@ -357,6 +392,8 @@ def _on_game_complete(game_id: str, runner: MultiplayerRunner, socketio) -> None
                 us.best_score = player_score
             if us.worst_score is None or player_score > us.worst_score:
                 us.worst_score = player_score
+            if player_score == 125 and not us.biggest_loser:
+                us.biggest_loser = True
 
             # Boolean achievements
             if runner.state.game_over and active:
@@ -493,6 +530,18 @@ def _on_game_complete(game_id: str, runner: MultiplayerRunner, socketio) -> None
     _game_auth.pop(game_id, None)
 
 
+def _game_over_broadcast_state(
+    game_id: str, runner: MultiplayerRunner
+) -> Dict[str, Any]:
+    """Build room-wide game_over state with host markers without stamping is_host=False."""
+    host_seat = _host_seat_index(game_id, runner)
+    state = runner.get_state_for_spectator()
+    for i, player in enumerate(state.get("players", [])):
+        player["host"] = host_seat is not None and i == host_seat
+    state["host_seat"] = host_seat
+    return state
+
+
 def _build_ops(socketio, app) -> GameOps:
     return GameOps(
         socketio=socketio,
@@ -502,6 +551,7 @@ def _build_ops(socketio, app) -> GameOps:
         save_to_db=_save_to_db,
         cancel_all_idle_timers=_cancel_all_idle_timers,
         on_game_complete=_on_game_complete,
+        game_over_state=_game_over_broadcast_state,
     )
 
 
@@ -737,9 +787,12 @@ def register_multiplayer_socket(socketio):
 
                     _cancel_all_idle_timers(game_id)
 
+                    host_seat = _host_seat_index(game_id, runner)
                     emit(
                         "state",
-                        runner.get_state_for_player(seat_idx),
+                        _attach_host_metadata(
+                            runner.get_state_for_player(seat_idx), host_seat, seat_idx
+                        ),
                         namespace="/multi",
                     )
                     return
@@ -748,7 +801,14 @@ def register_multiplayer_socket(socketio):
             _sid_to_game[request.sid] = {"game_id": game_id, "spectator": True}
             specs = _spectator_sids.setdefault(game_id, set())
             specs.add(request.sid)
-            emit("state", runner.get_state_for_spectator(), namespace="/multi")
+            host_seat = _host_seat_index(game_id, runner)
+            emit(
+                "state",
+                _attach_host_metadata(
+                    runner.get_state_for_spectator(), host_seat, None
+                ),
+                namespace="/multi",
+            )
         except AccountsUnavailable:
             raise
         except Exception:
@@ -767,14 +827,33 @@ def register_multiplayer_socket(socketio):
         if runner.terminated:
             _on_game_complete(game_id, runner, socketio)
             return
+        host_seat = _host_seat_index(game_id, runner)
         if info.get("spectator"):
-            emit("state", runner.get_state_for_spectator(), namespace="/multi")
+            emit(
+                "state",
+                _attach_host_metadata(
+                    runner.get_state_for_spectator(), host_seat, None
+                ),
+                namespace="/multi",
+            )
         else:
             seat = info.get("seat_index")
             if seat is not None and runner.is_active_human(seat):
-                emit("state", runner.get_state_for_player(seat), namespace="/multi")
+                emit(
+                    "state",
+                    _attach_host_metadata(
+                        runner.get_state_for_player(seat), host_seat, seat
+                    ),
+                    namespace="/multi",
+                )
             else:
-                emit("state", runner.get_state_for_spectator(), namespace="/multi")
+                emit(
+                    "state",
+                    _attach_host_metadata(
+                        runner.get_state_for_spectator(), host_seat, None
+                    ),
+                    namespace="/multi",
+                )
 
         _try_unstick_game(game_id, runner, socketio)
 

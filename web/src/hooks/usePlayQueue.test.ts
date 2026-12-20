@@ -246,17 +246,69 @@ describe("usePlayQueue", () => {
       expect(result.current.isActive()).toBe(false);
    });
 
-   it("setSlots directly updates display slots", () => {
+   it("setSlots seeds chronological trickPlaysRef so mid-trick reloads compute the right winner", () => {
       const { result } = setup();
+      // Player 2 led 5c, Player 3 played Ac (winner), Player 0 played 2h (heart).
+      // Display slots are indexed by seat (0..3), NOT chronological order!
       const slots = [
-         { player_index: 0, card: "2c" },
+         { player_index: 0, card: "2h" },
          null,
-         null,
-         { player_index: 3, card: "Ah" },
+         { player_index: 2, card: "5c" },
+         { player_index: 3, card: "Ac" },
+      ];
+      const chronological = [
+         { player_index: 2, card: "5c" },
+         { player_index: 3, card: "Ac" },
+         { player_index: 0, card: "2h" },
       ];
       act(() => {
-         result.current.setSlots(slots);
+         result.current.setSlots(slots, chronological);
       });
       expect(result.current.displaySlots).toEqual(slots);
+
+      act(() => {
+         result.current.enqueue({
+            type: "play",
+            event: { player_index: 1, card: "3c" },
+         });
+         result.current.enqueue({ type: "trick_complete" });
+      });
+      act(() => {
+         vi.advanceTimersByTime(CARD_DELAY_MS + HOLD_MS);
+      });
+      // Lead suit was clubs (5c), highest club is Ac (player 3), 1 heart (2h).
+      expect(result.current.collectTarget).toBe(3);
+      expect(result.current.trickResult).toMatchObject({
+         winner: 3,
+         hearts: 1,
+      });
+   });
+
+   it("uses humanSeat instead of hardcoded seat 0 when deciding immediate idle after trick", () => {
+      const onIdle = vi.fn();
+      const { result } = renderHook(() =>
+         usePlayQueue({ onIdle, humanSeat: 2 })
+      );
+      act(() => {
+         result.current.showImmediately({ player_index: 2, card: "As" });
+         result.current.enqueue({
+            type: "play",
+            event: { player_index: 3, card: "2h" },
+         });
+         result.current.enqueue({
+            type: "play",
+            event: { player_index: 0, card: "3s" },
+         });
+         result.current.enqueue({
+            type: "play",
+            event: { player_index: 1, card: "4s" },
+         });
+         result.current.enqueue({ type: "trick_complete" });
+      });
+      act(() => {
+         vi.advanceTimersByTime(CARD_DELAY_MS * 3 + HOLD_MS + COLLECT_MS);
+      });
+      // Seat 2 (humanSeat) won with no remaining queue items -> clears badge and fires onIdle immediately.
+      expect(onIdle).toHaveBeenCalledTimes(1);
    });
 });

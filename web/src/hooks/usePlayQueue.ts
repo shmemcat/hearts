@@ -62,6 +62,8 @@ export interface TrickResult {
 
 export interface UsePlayQueueOptions {
    onIdle: () => void;
+   /** Player seat index for the local human (defaults to 0 for solo games). */
+   humanSeat?: number | null;
 }
 
 /**
@@ -85,7 +87,7 @@ export interface UsePlayQueueOptions {
  *   - collectTarget + trickResult are set when the sweep animation starts;
  *     both are cleared when the board clears after the sweep.
  */
-export function usePlayQueue({ onIdle }: UsePlayQueueOptions) {
+export function usePlayQueue({ onIdle, humanSeat = 0 }: UsePlayQueueOptions) {
    const [displaySlots, setDisplaySlots] =
       useState<CurrentTrickSlot[]>(emptySlots);
    const [busy, setBusy] = useState(false);
@@ -101,6 +103,8 @@ export function usePlayQueue({ onIdle }: UsePlayQueueOptions) {
    const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
    const onIdleRef = useRef(onIdle);
    onIdleRef.current = onIdle;
+   const humanSeatRef = useRef<number | null>(humanSeat);
+   humanSeatRef.current = humanSeat;
 
    /** Cards played in the current trick (in chronological order). */
    const trickPlaysRef = useRef<PlayEvent[]>([]);
@@ -165,7 +169,9 @@ export function usePlayQueue({ onIdle }: UsePlayQueueOptions) {
                // Re-check queue at execution time (not capture time) to
                // avoid a stale closure skipping the linger/clear delays.
                const humanWonNoMore =
-                  result?.winner === 0 && queue.length === 0;
+                  humanSeatRef.current != null &&
+                  result?.winner === humanSeatRef.current &&
+                  queue.length === 0;
                if (humanWonNoMore) {
                   setTrickResult(null);
                   processNext();
@@ -213,9 +219,15 @@ export function usePlayQueue({ onIdle }: UsePlayQueueOptions) {
    }, []);
 
    /** Directly set the display slots (e.g. to restore board state on page load). */
-   const setSlots = useCallback((slots: CurrentTrickSlot[]) => {
-      setDisplaySlots(slots);
-   }, []);
+   const setSlots = useCallback(
+      (slots: CurrentTrickSlot[], plays?: PlayEvent[]) => {
+         setDisplaySlots(slots);
+         trickPlaysRef.current = plays
+            ? [...plays]
+            : slots.filter((s): s is PlayEvent => s !== null);
+      },
+      []
+   );
 
    /** Cancel all pending timers, clear the queue and the board. */
    const reset = useCallback(() => {

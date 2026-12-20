@@ -10,6 +10,7 @@ export type GamePlayer = {
    score: number;
    card_count: number;
    icon?: string;
+   host?: boolean;
 };
 
 export type CurrentTrickSlot = {
@@ -37,6 +38,10 @@ export type GameState = {
    my_hand?: string[];
    /** Multiplayer-only: this player's seat index (null for spectators) */
    my_seat?: number | null;
+   /** Multiplayer-only: current host seat index */
+   host_seat?: number | null;
+   /** Multiplayer-only: whether this player is the current host */
+   is_host?: boolean;
    /** Multiplayer-only: whether the pass has been submitted */
    pass_submitted?: boolean;
    /** Whether a round just ended (used by WS state events) */

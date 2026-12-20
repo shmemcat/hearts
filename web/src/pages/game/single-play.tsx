@@ -377,6 +377,7 @@ export default function PlayGamePage() {
             // Restore board if there are cards on the table already
             if (data.phase === "playing" && data.current_trick) {
                const slots: CurrentTrickSlot[] = [null, null, null, null];
+               const plays: PlayEvent[] = [];
                for (const s of data.current_trick) {
                   if (
                      s &&
@@ -385,9 +386,10 @@ export default function PlayGamePage() {
                      s.player_index < 4
                   ) {
                      slots[s.player_index] = s;
+                     plays.push(s);
                   }
                }
-               setSlots(slots);
+               setSlots(slots, plays);
             }
             // If it's the AI's turn, the AI turn effect will handle advance.
          })
@@ -532,6 +534,7 @@ export default function PlayGamePage() {
                   result.data.current_trick
                ) {
                   const slots: CurrentTrickSlot[] = [null, null, null, null];
+                  const plays: PlayEvent[] = [];
                   for (const s of result.data.current_trick) {
                      if (
                         s &&
@@ -540,9 +543,10 @@ export default function PlayGamePage() {
                         s.player_index < 4
                      ) {
                         slots[s.player_index] = s;
+                        plays.push(s);
                      }
                   }
-                  setSlots(slots);
+                  setSlots(slots, plays);
                }
             }
          });
@@ -809,6 +813,7 @@ export default function PlayGamePage() {
             reset();
             if (pending.current_trick?.length > 0) {
                const slots: CurrentTrickSlot[] = [null, null, null, null];
+               const plays: PlayEvent[] = [];
                for (const s of pending.current_trick) {
                   if (
                      s &&
@@ -817,9 +822,10 @@ export default function PlayGamePage() {
                      s.player_index < 4
                   ) {
                      slots[s.player_index] = s;
+                     plays.push(s);
                   }
                }
-               setSlots(slots);
+               setSlots(slots, plays);
             }
             setNoPassHold(true);
             setTimeout(() => setNoPassHold(false), NO_PASS_HOLD_MS);

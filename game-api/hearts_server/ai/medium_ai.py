@@ -110,21 +110,28 @@ class MediumPlayStrategy(PlayStrategy):
         for c in legal:
             by_suit[c.suit].append(c)
 
-        # Build a priority ordering of suits to lead from
-        order: List[Suit] = []
-        for s in (Suit.CLUBS, Suit.DIAMONDS):
-            if s in by_suit:
-                order.append(s)
-        if not qs_out and Suit.SPADES in by_suit:
-            order.append(Suit.SPADES)
-        if state.hearts_broken and Suit.HEARTS in by_suit:
-            order.append(Suit.HEARTS)
-        # Fallback: remaining suits
-        for s in (Suit.SPADES, Suit.HEARTS):
-            if s in by_suit and s not in order:
-                order.append(s)
+        # Tiered priority: prefer safe non-point suits before hearts or risky spades.
+        safe_tier: List[Suit] = [
+            s for s in (Suit.CLUBS, Suit.DIAMONDS) if s in by_suit
+        ]
+        if (
+            Suit.SPADES in by_suit
+            and not qs_out
+            and _QS not in by_suit[Suit.SPADES]
+        ):
+            safe_tier.append(Suit.SPADES)
 
-        best = max(order, key=lambda s: len(by_suit[s]))
+        hearts_tier: List[Suit] = (
+            [Suit.HEARTS]
+            if state.hearts_broken and Suit.HEARTS in by_suit
+            else []
+        )
+        fallback_tier: List[Suit] = [
+            s for s in (Suit.SPADES, Suit.HEARTS) if s in by_suit
+        ]
+
+        tier = safe_tier or hearts_tier or fallback_tier
+        best = max(tier, key=lambda s: len(by_suit[s]))
         candidates = [c for c in by_suit[best] if c != _QS] or by_suit[best]
         return min(candidates, key=lambda c: c.rank)
 
@@ -144,8 +151,16 @@ class MediumPlayStrategy(PlayStrategy):
         if below:
             # Duck: play the highest card that still loses to the current winner
             return max(below, key=lambda c: c.rank)
-        # Forced to take -- dump the highest card to get rid of danger
-        return max(in_suit, key=lambda c: c.rank)
+        # Forced to overtake: never dump QS onto our own winning trick if another spade exists.
+        safe_above = [c for c in in_suit if c != _QS]
+        if not safe_above:
+            return in_suit[0]
+        if lead_suit == Suit.SPADES and len(trick) < 3:
+            under_qs = [c for c in safe_above if c.rank < QUEEN_OF_SPADES_RANK]
+            if under_qs:
+                return max(under_qs, key=lambda c: c.rank)
+            return min(safe_above, key=lambda c: c.rank)
+        return max(safe_above, key=lambda c: c.rank)
 
     # -- dumping (void in lead suit) ---------------------------------------
 

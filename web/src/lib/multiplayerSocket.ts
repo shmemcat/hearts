@@ -8,6 +8,7 @@ import {
    handleConnectionError,
    resumeOnWake,
 } from "./transport";
+import { COOKIE_SESSION } from "./sharedAccount";
 import type { GameState, PlayEvent } from "@/types/game";
 import type { GameStartedEvent } from "@/types/lobby";
 
@@ -25,6 +26,7 @@ type PlayerConcededCb = (data: {
 type ErrorCb = (message: string) => void;
 type AchievementsUnlockedCb = (data: { newly_unlocked: string[] }) => void;
 type PlayAgainStartedCb = (event: GameStartedEvent) => void;
+type HostChangedCb = (data: { host_seat: number | null }) => void;
 
 const stateListeners: StateCb[] = [];
 const playListeners: PlayCb[] = [];
@@ -37,6 +39,8 @@ const errorListeners: ErrorCb[] = [];
 const idleWarningListeners: VoidCb[] = [];
 const achievementsUnlockedListeners: AchievementsUnlockedCb[] = [];
 const playAgainStartedListeners: PlayAgainStartedCb[] = [];
+const hostChangedListeners: HostChangedCb[] = [];
+const disconnectListeners: VoidCb[] = [];
 
 export function connectMulti(
    gameId: string,
@@ -49,7 +53,7 @@ export function connectMulti(
       utc_offset_minutes: String(new Date().getTimezoneOffset()),
    };
    if (playerToken) query.player_token = playerToken;
-   if (jwtToken) query.auth_token = jwtToken;
+   if (jwtToken && jwtToken !== COOKIE_SESSION) query.auth_token = jwtToken;
 
    socket = io("/multi", {
       path: HEARTS_SOCKET_PATH,
@@ -114,6 +118,12 @@ export function connectMulti(
    socket.on("play_again_started", (data: GameStartedEvent) => {
       playAgainStartedListeners.forEach((cb) => cb(data));
    });
+   socket.on("host_changed", (data: { host_seat: number | null }) => {
+      hostChangedListeners.forEach((cb) => cb(data));
+   });
+   socket.on("disconnect", () => {
+      disconnectListeners.forEach((cb) => cb());
+   });
 }
 
 export function disconnect(): void {
@@ -172,3 +182,5 @@ export const onAchievementsUnlocked = makeSubscriber(
    achievementsUnlockedListeners
 );
 export const onPlayAgainStarted = makeSubscriber(playAgainStartedListeners);
+export const onHostChanged = makeSubscriber(hostChangedListeners);
+export const onDisconnect = makeSubscriber(disconnectListeners);

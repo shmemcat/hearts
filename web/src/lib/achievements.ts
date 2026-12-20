@@ -260,7 +260,7 @@ const SECRET_ACHIEVEMENTS: AchievementDef[] = [
       icon: faSunBright,
       tiers: null,
       singleName: "Early Bird",
-      singleDescription: "Start a game before 7 AM",
+      singleDescription: "Start a game before 8 AM",
    },
    {
       id: "night_owl",

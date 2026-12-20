@@ -106,10 +106,20 @@ function AccountTurnSound({
    const saving = owned && operation.saving;
    const error = owned ? operation.error || previewError : "";
 
+   const { enabled: propEnabled, sound: propSound, volume: propVolume } = value;
    useEffect(() => {
       if (pending.current?.accountId !== accountId)
-         setOperation({ accountId, value, saving: false, error: "" });
-   }, [accountId, value.enabled, value.sound, value.volume]);
+         setOperation({
+            accountId,
+            value: {
+               enabled: propEnabled,
+               sound: propSound,
+               volume: propVolume,
+            },
+            saving: false,
+            error: "",
+         });
+   }, [accountId, propEnabled, propSound, propVolume]);
    useEffect(() => {
       player.stop();
       setPreviewError("");

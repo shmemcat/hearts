@@ -67,9 +67,7 @@ export function disconnect(): void {
    if (socket) {
       socket.io.removeAllListeners();
       socket.removeAllListeners();
-      if (socket.connected) {
-         socket.disconnect();
-      }
+      socket.disconnect();
       socket = null;
    }
    currentGameId = null;

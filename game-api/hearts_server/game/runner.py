@@ -365,12 +365,13 @@ class GameRunner:
             completed_tricks=completed_tricks,
         )
         difficulty = data.get("difficulty", "easy")
-        pass_strategy, play_strategy = create_strategies(difficulty)
 
         rng = random.Random()
         rng_raw = data.get("rng_state")
         if rng_raw:
             rng.setstate((rng_raw[0], tuple(rng_raw[1]), rng_raw[2]))
+
+        pass_strategy, play_strategy = create_strategies(difficulty, rng=rng)
 
         runner = cls(
             state=state,
