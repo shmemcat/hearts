@@ -50,12 +50,12 @@ class RoundTracker:
             self._round = state.round
             self._known_voids = {i: set() for i in range(4)}
 
-        trick = state.current_trick
-        if len(trick) >= 2:
-            lead_suit = trick[0][1].suit
-            for pi, card in trick[1:]:
-                if card.suit != lead_suit:
-                    self._known_voids.setdefault(pi, set()).add(lead_suit)
+        for trick in (*state.completed_tricks, state.current_trick):
+            if len(trick) >= 2:
+                lead_suit = trick[0][1].suit
+                for pi, card in trick[1:]:
+                    if card.suit != lead_suit:
+                        self._known_voids.setdefault(pi, set()).add(lead_suit)
 
     @property
     def known_voids(self) -> Dict[int, Set[Suit]]:
@@ -80,7 +80,10 @@ def _determinize(
     """
     my_hand = set(state.hands[player_index])
     trick_cards = {card for _, card in state.current_trick}
-    unknown = list(_ALL_CARDS - my_hand - trick_cards)
+    completed_cards = {
+        card for trick in state.completed_tricks for _, card in trick
+    }
+    unknown = list(_ALL_CARDS - my_hand - trick_cards - completed_cards)
     rng.shuffle(unknown)
 
     my_hand_size = len(state.hands[player_index])
@@ -128,6 +131,7 @@ def _determinize(
         hearts_broken=state.hearts_broken,
         game_over=state.game_over,
         winner_index=state.winner_index,
+        completed_tricks=state.completed_tricks,
     )
 
 
@@ -427,10 +431,11 @@ class HardPlayStrategy(PlayStrategy):
     ) -> Card:
         if not legal_plays:
             raise ValueError("No legal plays")
+
+        self._tracker.observe(state)
         if len(legal_plays) == 1:
             return legal_plays[0]
 
-        self._tracker.observe(state)
         voids = self._tracker.known_voids
 
         hand = state.hand(player_index)

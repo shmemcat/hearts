@@ -312,6 +312,10 @@ class GameRunner:
                 "current_trick": [
                     [idx, card.to_code()] for idx, card in s.current_trick
                 ],
+                "completed_tricks": [
+                    [[idx, card.to_code()] for idx, card in trick]
+                    for trick in s.completed_tricks
+                ],
                 "whose_turn": s.whose_turn,
                 "scores": list(s.scores),
                 "round_scores": list(s.round_scores),
@@ -342,6 +346,10 @@ class GameRunner:
         current_trick = tuple(
             (idx, Card.from_code(code)) for idx, code in sd["current_trick"]
         )
+        completed_tricks = tuple(
+            tuple((idx, Card.from_code(code)) for idx, code in trick)
+            for trick in sd.get("completed_tricks", ())
+        )
         state = GameState(
             round=sd["round"],
             phase=Phase(sd["phase"]),
@@ -354,6 +362,7 @@ class GameRunner:
             hearts_broken=sd["hearts_broken"],
             game_over=sd["game_over"],
             winner_index=sd.get("winner_index"),
+            completed_tricks=completed_tricks,
         )
         difficulty = data.get("difficulty", "easy")
         pass_strategy, play_strategy = create_strategies(difficulty)

@@ -127,6 +127,7 @@ def apply_play(state: GameState, player_index: int, card: Card) -> GameState:
             hearts_broken=new_hearts_broken,
             game_over=state.game_over,
             winner_index=state.winner_index,
+            completed_tricks=state.completed_tricks,
         )
 
     # Trick complete
@@ -149,6 +150,7 @@ def apply_play(state: GameState, player_index: int, card: Card) -> GameState:
         hearts_broken=new_hearts_broken,
         game_over=state.game_over,
         winner_index=state.winner_index,
+        completed_tricks=state.completed_tricks + (tuple(new_trick),),
     )
 
 
@@ -207,6 +209,7 @@ def apply_round_scoring(state: GameState) -> GameState:
         hearts_broken=state.hearts_broken,
         game_over=game_over,
         winner_index=winner,
+        completed_tricks=state.completed_tricks,
     )
 
 

@@ -47,6 +47,7 @@ def _playing_state(
     current_trick=(),
     round_scores=(0, 0, 0, 0),
     hearts_broken=False,
+    completed_tricks=(),
 ):
     return GameState(
         round=1,
@@ -60,6 +61,7 @@ def _playing_state(
         hearts_broken=hearts_broken,
         game_over=False,
         winner_index=None,
+        completed_tricks=tuple(tuple(t) for t in completed_tricks),
     )
 
 
@@ -342,6 +344,63 @@ class TestHardPlayStrategy:
         # With 10 random samples of 13 cards from 39, we should see variation
         assert len(seen_hands_1) > 1
 
+    def test_determinize_excludes_completed_trick_cards(self):
+        """Cards from completed tricks must never be re-dealt to opponents."""
+        from hearts_server.game.card import deal_into_4_hands, shuffle_deck
+        from hearts_server.game.state import initial_state_after_deal
+        from hearts_server.game.transitions import _is_first_trick_of_round
+
+        rng = random.Random(123)
+        hands = deal_into_4_hands(shuffle_deck(deck_52(), rng=rng))
+        state = initial_state_after_deal(hands, round_num=4)  # no-pass round
+
+        # Play 5 full tricks (20 cards) plus 1 card of trick 6
+        for _ in range(21):
+            p = state.whose_turn
+            h = state.hand(p)
+            legal = get_legal_plays(
+                h,
+                state.trick_list(),
+                state.hearts_broken,
+                first_lead_of_round=_is_first_lead(state, h),
+                first_trick=_is_first_trick_of_round(state),
+            )
+            state = apply_play(state, p, legal[0])
+
+        assert len(state.completed_tricks) == 5
+        completed_cards = {
+            card for trick in state.completed_tricks for _, card in trick
+        }
+        assert len(completed_cards) == 20
+        trick_cards = {card for _, card in state.current_trick}
+
+        player = state.whose_turn
+        for _ in range(30):
+            det = _determinize(state, player, {}, rng)
+            dealt_all = set()
+            for j in range(4):
+                dealt_all.update(det.hands[j])
+            assert dealt_all.isdisjoint(completed_cards)
+            assert dealt_all.isdisjoint(trick_cards)
+            assert len(dealt_all) + len(completed_cards) + len(trick_cards) == 52
+            assert det.completed_tricks == state.completed_tricks
+
+    def test_single_legal_play_still_observes_voids(self):
+        """A forced single legal play must still record voids from the current trick."""
+        trick = (
+            (0, Card(Suit.CLUBS, 5)),
+            (1, Card(Suit.HEARTS, 10)),
+        )
+        only_club = Card(Suit.CLUBS, 3)
+        state = _playing_state(
+            [[], [], [only_club], []],
+            whose_turn=2,
+            current_trick=trick,
+        )
+        strat = HardPlayStrategy(num_worlds=5)
+        assert strat.choose_play(state, 2, [only_club]) == only_club
+        assert Suit.CLUBS in strat._tracker.known_voids[1]
+
 
 # ===================================================================
 # Round tracker
@@ -398,6 +457,60 @@ class TestRoundTracker:
         )
         tracker.observe(state2)
         assert 1 not in tracker.known_voids or Suit.CLUBS not in tracker.known_voids[1]
+
+    def test_detects_fourth_card_void_from_completed_trick(self):
+        """Voids revealed on the 4th card of a trick survive trick completion."""
+        completed = (
+            (
+                (0, Card(Suit.CLUBS, 2)),
+                (1, Card(Suit.CLUBS, 5)),
+                (2, Card(Suit.CLUBS, 9)),
+                (3, Card(Suit.DIAMONDS, 14)),  # 4th player failed to follow clubs
+            ),
+        )
+        state = _playing_state(
+            [[], [], [], []],
+            whose_turn=2,
+            current_trick=(),
+            completed_tricks=completed,
+        )
+        tracker = RoundTracker()
+        tracker.observe(state)
+        assert Suit.CLUBS in tracker.known_voids[3]
+
+    def test_runner_serialization_preserves_and_defaults_completed_tricks(self):
+        """Runner serialization round-trips completed_tricks and accepts legacy saves."""
+        from hearts_server.game.runner import GameRunner
+
+        rng = random.Random(77)
+        ps, pl = create_strategies("hard", rng=rng)
+        runner = GameRunner.new_game(ps, pl, rng=rng)
+        if runner.state.phase == Phase.PASSING:
+            runner.submit_pass(runner.state.hand(0)[:3])
+
+        # Play until at least one trick completes
+        for _ in range(8):
+            if runner.state.completed_tricks:
+                break
+            if runner.state.whose_turn == 0:
+                legal = [
+                    Card.from_code(c)
+                    for c in runner.get_state_for_frontend()["legal_plays"]
+                ]
+                runner.submit_play(legal[0])
+            else:
+                runner.advance_to_human_turn()
+
+        assert len(runner.state.completed_tricks) >= 1
+        data = runner.to_dict()
+        restored = GameRunner.from_dict(data)
+        assert restored.state.completed_tricks == runner.state.completed_tricks
+
+        # Legacy save without completed_tricks still loads cleanly
+        legacy = runner.to_dict()
+        del legacy["state"]["completed_tricks"]
+        restored_legacy = GameRunner.from_dict(legacy)
+        assert restored_legacy.state.completed_tricks == ()
 
 
 # ===================================================================

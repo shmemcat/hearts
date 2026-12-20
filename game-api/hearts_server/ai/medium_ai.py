@@ -177,7 +177,11 @@ def _qs_maybe_out(hand: List[Card], state: GameState) -> bool:
     """True if QS might still be lurking in an opponent's hand."""
     if _QS in hand:
         return False
-    # If any player already took 13+ round points, QS was likely played
-    if any(s >= 13 for s in state.round_scores):
+    if any(card == _QS for trick in state.completed_tricks for _, card in trick):
+        return False
+    if any(card == _QS for _, card in state.current_trick):
+        return False
+    # Fallback for legacy/synthetic states without completed_tricks
+    if not state.completed_tricks and any(s >= 13 for s in state.round_scores):
         return False
     return True

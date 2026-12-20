@@ -42,6 +42,7 @@ class GameState:
     hearts_broken: bool
     game_over: bool
     winner_index: Optional[int] = None  # when game_over, lowest score wins
+    completed_tricks: Tuple[Tuple[Tuple[int, Card], ...], ...] = ()
 
     def hand(self, player_index: int) -> List[Card]:
         return list(self.hands[player_index])
