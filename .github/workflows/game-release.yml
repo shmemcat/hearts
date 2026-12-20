@@ -23,11 +23,11 @@ jobs:
     env:
       RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
           ref: refs/tags/${{ inputs.release_tag || github.ref_name }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Validate the component tag and record its source
@@ -37,7 +37,7 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Check version and digest contracts
         run: node --test scripts/component-release.test.mjs
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v7
         with:
           version: "0.13.1"
           python-version: "3.11"
@@ -46,8 +46,8 @@ jobs:
         run: |
           uv sync --locked --extra dev
           uv run --locked --extra dev pytest -q
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -55,7 +55,7 @@ jobs:
       - name: Refuse an existing versioned image
         run: node scripts/component-release.mjs check "$RELEASE_TAG"
       - name: Build only this component
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: game-api
           load: true
@@ -76,7 +76,7 @@ jobs:
           docker push "$image"
           digest=$(docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -er '.digest')
           node scripts/component-release.mjs record "$RELEASE_TAG" "${{ steps.revision.outputs.sha }}" "$digest"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: hearts-game-${{ env.RELEASE_TAG }}
           path: release-artifacts/hearts-game.json
