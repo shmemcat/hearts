@@ -18,6 +18,7 @@ lobby_bp = Blueprint("lobbies", __name__, url_prefix="/lobbies")
 
 
 @lobby_bp.route("/create", methods=["POST"])
+@limiter.limit("30 per minute")
 def create():
     """Create a new multiplayer lobby.
 
@@ -72,6 +73,7 @@ def create():
 
 
 @lobby_bp.route("/<code>", methods=["GET"])
+@limiter.limit("120 per minute")
 def get_lobby_state(code: str):
     """Return current lobby state (seats, status, code, game_id)."""
     lobby = get_lobby(code.upper())
@@ -81,6 +83,7 @@ def get_lobby_state(code: str):
 
 
 @lobby_bp.route("/game/<game_id>/active", methods=["GET"])
+@limiter.limit("120 per minute")
 def check_game_active(game_id: str):
     """Return whether a multiplayer game is still active.
 
@@ -93,6 +96,7 @@ def check_game_active(game_id: str):
 
 
 @lobby_bp.route("/game/<game_id>/concede", methods=["POST"])
+@limiter.limit("30 per minute")
 def concede_multiplayer(game_id: str):
     """Concede from a multiplayer game via REST (used by the out-of-game modal).
 

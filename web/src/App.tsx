@@ -1,3 +1,4 @@
+import { lazy, Suspense } from "react";
 import { Routes, Route } from "react-router-dom";
 import { ThemeProvider } from "@/context/ThemeContext";
 import { AuthProvider } from "@/context/AuthContext";
@@ -10,24 +11,25 @@ import { MobileLayoutProvider } from "@/context/MobileLayoutContext";
 import { ToastProvider } from "@/context/ToastContext";
 
 import Home from "@/pages/index";
-import User from "@/pages/user";
-import About from "@/pages/about";
-import Options from "@/pages/options";
-import Profile from "@/pages/profile";
-import Rules from "@/pages/rules";
-import Register from "@/pages/register";
-import ForgotPassword from "@/pages/forgot-password";
-import ResetPassword from "@/pages/reset-password";
-import VerifyEmail from "@/pages/verify-email";
-import ResendVerification from "@/pages/resend-verification";
-import CreateGame from "@/pages/game/create";
-import JoinGame from "@/pages/game/join";
-import PlayGame from "@/pages/game/single-play";
-import LobbyPage from "@/pages/game/lobby";
-import MultiPlayPage from "@/pages/game/multi-play";
-import PlayMenu from "@/pages/play";
-import Leaderboard from "@/pages/leaderboard";
-import NotFound from "@/pages/404";
+
+const User = lazy(() => import("@/pages/user"));
+const About = lazy(() => import("@/pages/about"));
+const Options = lazy(() => import("@/pages/options"));
+const Profile = lazy(() => import("@/pages/profile"));
+const Rules = lazy(() => import("@/pages/rules"));
+const Register = lazy(() => import("@/pages/register"));
+const ForgotPassword = lazy(() => import("@/pages/forgot-password"));
+const ResetPassword = lazy(() => import("@/pages/reset-password"));
+const VerifyEmail = lazy(() => import("@/pages/verify-email"));
+const ResendVerification = lazy(() => import("@/pages/resend-verification"));
+const CreateGame = lazy(() => import("@/pages/game/create"));
+const JoinGame = lazy(() => import("@/pages/game/join"));
+const PlayGame = lazy(() => import("@/pages/game/single-play"));
+const LobbyPage = lazy(() => import("@/pages/game/lobby"));
+const MultiPlayPage = lazy(() => import("@/pages/game/multi-play"));
+const PlayMenu = lazy(() => import("@/pages/play"));
+const Leaderboard = lazy(() => import("@/pages/leaderboard"));
+const NotFound = lazy(() => import("@/pages/404"));
 
 export default function App() {
    return (
@@ -40,69 +42,77 @@ export default function App() {
                         <MobileLayoutProvider>
                            <ToastProvider>
                               <div style={{ position: "relative" }}>
-                                 <Routes>
-                                    <Route path="/" element={<Home />} />
-                                    <Route path="/user" element={<User />} />
-                                    <Route path="/about" element={<About />} />
-                                    <Route
-                                       path="/options"
-                                       element={<Options />}
-                                    />
-                                    <Route
-                                       path="/profile"
-                                       element={<Profile />}
-                                    />
-                                    <Route path="/rules" element={<Rules />} />
-                                    <Route
-                                       path="/register"
-                                       element={<Register />}
-                                    />
-                                    <Route
-                                       path="/forgot-password"
-                                       element={<ForgotPassword />}
-                                    />
-                                    <Route
-                                       path="/reset-password"
-                                       element={<ResetPassword />}
-                                    />
-                                    <Route
-                                       path="/verify-email"
-                                       element={<VerifyEmail />}
-                                    />
-                                    <Route
-                                       path="/resend-verification"
-                                       element={<ResendVerification />}
-                                    />
-                                    <Route
-                                       path="/play"
-                                       element={<PlayMenu />}
-                                    />
-                                    <Route
-                                       path="/leaderboard"
-                                       element={<Leaderboard />}
-                                    />
-                                    <Route
-                                       path="/game/create"
-                                       element={<CreateGame />}
-                                    />
-                                    <Route
-                                       path="/game/join"
-                                       element={<JoinGame />}
-                                    />
-                                    <Route
-                                       path="/game/single-play"
-                                       element={<PlayGame />}
-                                    />
-                                    <Route
-                                       path="/game/lobby/:code"
-                                       element={<LobbyPage />}
-                                    />
-                                    <Route
-                                       path="/game/multi-play"
-                                       element={<MultiPlayPage />}
-                                    />
-                                    <Route path="*" element={<NotFound />} />
-                                 </Routes>
+                                 <Suspense fallback={null}>
+                                    <Routes>
+                                       <Route path="/" element={<Home />} />
+                                       <Route path="/user" element={<User />} />
+                                       <Route
+                                          path="/about"
+                                          element={<About />}
+                                       />
+                                       <Route
+                                          path="/options"
+                                          element={<Options />}
+                                       />
+                                       <Route
+                                          path="/profile"
+                                          element={<Profile />}
+                                       />
+                                       <Route
+                                          path="/rules"
+                                          element={<Rules />}
+                                       />
+                                       <Route
+                                          path="/register"
+                                          element={<Register />}
+                                       />
+                                       <Route
+                                          path="/forgot-password"
+                                          element={<ForgotPassword />}
+                                       />
+                                       <Route
+                                          path="/reset-password"
+                                          element={<ResetPassword />}
+                                       />
+                                       <Route
+                                          path="/verify-email"
+                                          element={<VerifyEmail />}
+                                       />
+                                       <Route
+                                          path="/resend-verification"
+                                          element={<ResendVerification />}
+                                       />
+                                       <Route
+                                          path="/play"
+                                          element={<PlayMenu />}
+                                       />
+                                       <Route
+                                          path="/leaderboard"
+                                          element={<Leaderboard />}
+                                       />
+                                       <Route
+                                          path="/game/create"
+                                          element={<CreateGame />}
+                                       />
+                                       <Route
+                                          path="/game/join"
+                                          element={<JoinGame />}
+                                       />
+                                       <Route
+                                          path="/game/single-play"
+                                          element={<PlayGame />}
+                                       />
+                                       <Route
+                                          path="/game/lobby/:code"
+                                          element={<LobbyPage />}
+                                       />
+                                       <Route
+                                          path="/game/multi-play"
+                                          element={<MultiPlayPage />}
+                                       />
+                                       <Route path="*" element={<NotFound />} />
+                                    </Routes>
+                                 </Suspense>
                                  <GearOverlay />
                               </div>
                            </ToastProvider>

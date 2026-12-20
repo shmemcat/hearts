@@ -5,7 +5,6 @@ unchanged. Provision them explicitly before enabling the remote account client.
 """
 
 from contextlib import nullcontext
-from datetime import datetime
 from functools import wraps
 import json
 import secrets
@@ -27,6 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from hearts_server.extensions import db
 from hearts_server.account_contracts import AccountsUnavailable
 from hearts_server.schema import schema_ready
+from hearts_server.time_utils import utcnow
 
 metadata = MetaData()
 receipts = {}
@@ -88,19 +88,28 @@ def games_for_app():
     return ("hearts",)
 
 
+def deleted_user_ids(user_ids, game=None):
+    """Return the subset of user_ids with a deletion receipt in batched queries."""
+    if not current_app.extensions.get("remote_accounts_enabled"):
+        return set()
+    ids = sorted({uid for uid in user_ids if uid})
+    if not ids:
+        return set()
+    deleted = set()
+    for name in (game,) if game else games_for_app():
+        col = receipts[name].c.user_id
+        for offset in range(0, len(ids), 500):
+            chunk = ids[offset : offset + 500]
+            deleted.update(
+                db.session.execute(select(col).where(col.in_(chunk))).scalars()
+            )
+    return deleted
+
+
 def is_deleted(user_id, game=None):
     if not current_app.extensions.get("remote_accounts_enabled") or not user_id:
         return False
-    return any(
-        (
-            db.session.execute(
-                select(receipts[name].c.user_id).where(
-                    receipts[name].c.user_id == user_id
-                )
-            ).first()
-            for name in ((game,) if game else games_for_app())
-        )
-    )
+    return user_id in deleted_user_ids([user_id], game=game)
 
 
 def _legacy_games():
@@ -123,7 +132,7 @@ def _receipt(game, user_id, request_id):
             receipts[game]
             .insert()
             .values(
-                user_id=user_id, request_id=request_id, deleted_at=datetime.utcnow()
+                user_id=user_id, request_id=request_id, deleted_at=utcnow()
             )
         )
 

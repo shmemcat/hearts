@@ -357,8 +357,9 @@ def test_pending_human_decisions_never_schedule_a_kick_even_during_account_outag
 
 
 def test_sleeping_phone_restores_its_original_game_after_a_year_without_a_timeout(app, monkeypatch):
-    from datetime import datetime, timedelta
+    from datetime import timedelta
     from hearts_server import multiplayer_socket as mp
+    from hearts_server.time_utils import utcnow
     client = signed(app)
     runner = multiplayer(app)
     scheduled = []
@@ -371,7 +372,7 @@ def test_sleeping_phone_restores_its_original_game_after_a_year_without_a_timeou
     assert socket.is_connected("/multi")
     socket.disconnect(namespace="/multi")
     row = ActiveGame.query.filter_by(game_id="saved-multi").one()
-    row.updated_at = datetime.utcnow() - timedelta(days=365)
+    row.updated_at = utcnow() - timedelta(days=365)
     db.session.commit()
     snapshot = runner.to_json()
     mp._runners.clear()

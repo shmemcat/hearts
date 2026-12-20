@@ -204,6 +204,8 @@ import {
    faGingerbreadMan,
    faStocking,
    faChessBishop,
+   faSeal,
+   faUnicorn,
 } from "@fortawesome/pro-solid-svg-icons";
 
 export interface ProfileIconEntry {
@@ -298,6 +300,7 @@ export const PROFILE_ICONS: ProfileIconEntry[] = [
       category: "Animals",
    },
    { key: "turtle", label: "Turtle", icon: faTurtle, category: "Animals" },
+   { key: "unicorn", label: "Unicorn", icon: faUnicorn, category: "Animals" },
    { key: "whale", label: "Whale", icon: faWhale, category: "Animals" },
    { key: "worm", label: "Worm", icon: faWorm, category: "Animals" },
 
@@ -872,6 +875,7 @@ export const PROFILE_ICONS: ProfileIconEntry[] = [
    },
    { key: "atom", label: "Atom", icon: faAtom, category: "Symbols" },
    { key: "om", label: "Om", icon: faOm, category: "Symbols" },
+   { key: "seal", label: "Seal", icon: faSeal, category: "Symbols" },
 ];
 
 const ICON_MAP = new Map<string, IconDefinition>(

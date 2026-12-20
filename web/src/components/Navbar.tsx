@@ -23,7 +23,7 @@ import {
    faMusic as fasMusic,
    faMusicSlash as fasMusicSlash,
 } from "@fortawesome/pro-solid-svg-icons";
-import { HeartIcon } from "@/components/game";
+import { HeartIcon } from "@/components/game/HeartIcon";
 import { getProfileIcon } from "@/lib/profileIcons";
 
 /** Props passed to FontAwesomeIcon for icon-select-bounce (CSS .icon[clicked="1"]) */

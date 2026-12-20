@@ -34,6 +34,7 @@ def create_app(config=None, *, accounts=None):
         ),
         COMPONENT_VERSION=os.environ.get("HEARTS_SERVER_VERSION", "development"),
         SOURCE_REVISION=os.environ.get("HEARTS_SOURCE_REVISION", "unknown"),
+        MAX_CONTENT_LENGTH=64 * 1024,
     )
     app.config.update(config or {})
     if not app.config["SQLALCHEMY_DATABASE_URI"]:
@@ -119,7 +120,12 @@ def create_app(config=None, *, accounts=None):
         if not request.path.startswith("/_internal/"):
             return protect_cookie_requests()
 
-    socketio = SocketIO(app, cors_allowed_origins=origins, async_mode="eventlet")
+    socketio = SocketIO(
+        app,
+        cors_allowed_origins=origins,
+        async_mode="eventlet",
+        max_http_buffer_size=32 * 1024,
+    )
     install_socket_dispatch(socketio)
     register_game_socket(socketio)
     register_lobby_socket(socketio, app)

@@ -105,11 +105,12 @@ def _get_runner(game_id: str) -> Optional[MultiplayerRunner]:
 
 def is_game_stale(row: ActiveGame) -> bool:
     """Only finished snapshots are eligible for age-based cleanup."""
-    from datetime import datetime, timedelta
+    from datetime import timedelta
+    from hearts_server.time_utils import utcnow
 
     if not json.loads(row.state_json).get("state", {}).get("game_over"):
         return False
-    threshold = datetime.utcnow() - timedelta(seconds=_FINISHED_GAME_RETENTION_SECONDS)
+    threshold = utcnow() - timedelta(seconds=_FINISHED_GAME_RETENTION_SECONDS)
     last_activity = row.updated_at or row.created_at
     return last_activity is not None and last_activity < threshold
 
@@ -129,7 +130,7 @@ def cleanup_stale_multiplayer_games() -> int:
 def _save_to_db(
     game_id: str, runner: MultiplayerRunner, lobby_code: Optional[str] = None
 ) -> None:
-    from datetime import datetime
+    from hearts_server.time_utils import utcnow
 
     row = ActiveGame.query.filter_by(game_id=game_id).first()
     if row is None:
@@ -145,7 +146,7 @@ def _save_to_db(
         if data_for(row).get("_closed"):
             return
         row.state_json = runner.to_json()
-        row.updated_at = datetime.utcnow()
+        row.updated_at = utcnow()
     db.session.commit()
 
 

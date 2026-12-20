@@ -2,12 +2,13 @@
 
 import json
 import time
-from datetime import datetime, timezone
+from datetime import timezone
 
 from sqlalchemy import cast, func, or_
 
 from .extensions import db
 from .models import ActiveGame
+from .time_utils import utcfromtimestamp
 
 RETENTION_SECONDS = 24 * 60 * 60
 CLEANUP_INTERVAL_SECONDS = 60 * 60
@@ -100,24 +101,40 @@ def compact(data):
     return result
 
 
-def cleanup_closed_games(now=None, *, limit=200, multiplayer_only=False):
-    now = time.time() if now is None else now
-    cutoff = now - RETENTION_SECONDS
+def _state_json_flags():
+    """Return SQL expressions for (_storage_pruned, _closed, state.game_over)."""
     if db.engine.dialect.name == "postgresql":
         value = cast(ActiveGame.state_json, db.JSON)
-        pruned, closed, finished = (
+        return (
             value["_storage_pruned"].as_boolean(),
             value["_closed"].as_string(),
             value["state"]["game_over"].as_boolean(),
         )
-    else:
-        pruned = func.json_extract(ActiveGame.state_json, "$._storage_pruned")
-        closed = func.json_extract(ActiveGame.state_json, "$._closed")
-        finished = func.json_extract(ActiveGame.state_json, "$.state.game_over")
+    return (
+        func.json_extract(ActiveGame.state_json, "$._storage_pruned"),
+        func.json_extract(ActiveGame.state_json, "$._closed"),
+        func.json_extract(ActiveGame.state_json, "$.state.game_over"),
+    )
+
+
+def unfinished_games_query():
+    """Query ActiveGame rows that are not pruned, closed, or finished in SQL."""
+    pruned, closed, finished = _state_json_flags()
+    return ActiveGame.query.filter(
+        pruned.is_not(True),
+        closed.is_(None),
+        finished.is_not(True),
+    )
+
+
+def cleanup_closed_games(now=None, *, limit=200, multiplayer_only=False):
+    now = time.time() if now is None else now
+    cutoff = now - RETENTION_SECONDS
+    pruned, closed, finished = _state_json_flags()
     query = ActiveGame.query.filter(
         pruned.is_not(True),
         or_(closed.is_not(None), finished.is_(True)),
-        ActiveGame.updated_at <= datetime.utcfromtimestamp(cutoff),
+        ActiveGame.updated_at <= utcfromtimestamp(cutoff),
     )
     if multiplayer_only:
         query = query.filter_by(is_multiplayer=True)

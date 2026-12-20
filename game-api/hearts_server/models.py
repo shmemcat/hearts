@@ -1,7 +1,7 @@
 """Hearts-owned records. Account IDs are opaque; Cards owns identity."""
 
-from datetime import datetime
 from hearts_server.extensions import db
+from hearts_server.time_utils import utcnow
 
 
 class UserStats(db.Model):
@@ -145,9 +145,9 @@ class ActiveGame(db.Model):
     user_id = db.Column(db.Integer, nullable=True, index=True)
     difficulty = db.Column(db.String(16), nullable=False, server_default="easy")
     state_json = db.Column(db.Text, nullable=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow)
     updated_at = db.Column(
-        db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow
+        db.DateTime, default=utcnow, onupdate=utcnow
     )
     is_multiplayer = db.Column(
         db.Boolean, default=False, nullable=False, server_default="0"
@@ -211,4 +211,4 @@ class GameResult(db.Model):
     user_id = db.Column(db.Integer, nullable=False, index=True)
     difficulty = db.Column(db.String(16), nullable=False, index=True)
     won = db.Column(db.Boolean, default=False, nullable=False)
-    completed_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    completed_at = db.Column(db.DateTime, default=utcnow, nullable=False)

@@ -39,10 +39,24 @@ def no_store(response):
     return response
 
 
+def origin_error():
+    return (
+        jsonify(
+            error="Requests from this origin are not allowed.",
+            code="ORIGIN_INVALID",
+        ),
+        403,
+    )
+
+
 def protect_cookie_requests():
     if request.method in {"GET", "HEAD", "OPTIONS"} or request.path.startswith(
         "/account/"
     ):
         return None
-    if accounts().cookie_user() and not accounts().valid_csrf():
-        return csrf_error()
+    if accounts().cookie_user():
+        if not accounts().valid_csrf():
+            return csrf_error()
+        return None
+    if request.headers.get("Origin") and not accounts().valid_origin():
+        return origin_error()

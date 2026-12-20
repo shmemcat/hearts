@@ -1,4 +1,3 @@
-export { ActiveGameModal } from "./ActiveGameModal";
 export { Card } from "./Card";
 export { ConcedeButton, ConcedeModal } from "./ConcedeModal";
 export { GameOverBlock } from "./GameOverBlock";

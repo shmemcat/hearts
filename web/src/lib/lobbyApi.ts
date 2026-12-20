@@ -49,20 +49,6 @@ export async function getLobbyState(
    return { ok: true, data: data as LobbyState };
 }
 
-export async function checkMultiplayerGameActive(
-   gameId: string
-): Promise<boolean> {
-   try {
-      const res = await fetch(
-         `${base()}/lobbies/game/${encodeURIComponent(gameId)}/active`
-      );
-      const data = await res.json().catch(() => ({}));
-      return data.active === true;
-   } catch {
-      return false;
-   }
-}
-
 export async function concedeMultiplayerGame(
    gameId: string,
    playerToken: string

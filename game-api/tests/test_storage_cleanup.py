@@ -10,6 +10,7 @@ from hearts_server.extensions import db
 from hearts_server.models import ActiveGame, GameResult, UserStats
 from hearts_server.stats_routes import reset_recorded_games
 from hearts_server.storage_cleanup import RETENTION_SECONDS, data_for
+from hearts_server.time_utils import utcfromtimestamp
 from tests.conftest import add_profile, auth_headers
 from tests.test_service import cleanup as delete_account, multiplayer, post, signed
 
@@ -18,7 +19,7 @@ def age(game_id, when):
     row = ActiveGame.query.filter_by(game_id=game_id).one()
     data = data_for(row)
     data["_closed_at"] = when
-    row.state_json, row.updated_at = json.dumps(data), datetime.utcfromtimestamp(when)
+    row.state_json, row.updated_at = json.dumps(data), utcfromtimestamp(when)
     db.session.commit()
 
 
@@ -138,7 +139,7 @@ def test_old_unfinished_game_survives_and_pending_final_result_can_still_save(
     now = time.time()
     for game_id in (live, pending):
         row = ActiveGame.query.filter_by(game_id=game_id).one()
-        row.updated_at = datetime.utcfromtimestamp(now - RETENTION_SECONDS - 1)
+        row.updated_at = utcfromtimestamp(now - RETENTION_SECONDS - 1)
     db.session.commit()
     assert app.extensions["cleanup_storage"](now)["games_compacted"] == 1
     assert not data_for(ActiveGame.query.filter_by(game_id=live).one()).get("_closed")

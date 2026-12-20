@@ -257,7 +257,7 @@ class RemoteAccounts:
             allowed.update(
                 f"http://{host}:{port}"
                 for host in ("localhost", "127.0.0.1")
-                for port in (3000, 3001, 3002)
+                for port in (3000, 3001, 3002, 3003, 3004)
             )
         return request.headers.get("Origin") in allowed
 

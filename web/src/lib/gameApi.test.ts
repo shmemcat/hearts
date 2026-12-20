@@ -6,7 +6,6 @@ import {
    submitPlay,
    advanceGame,
    concedeGame,
-   checkActiveGame,
    fetchStats,
    recordGameStats,
 } from "./gameApi";
@@ -214,30 +213,6 @@ describe("concedeGame", () => {
       );
       const result = await concedeGame("g1");
       expect(result).toEqual({ ok: false, error: "Not your game" });
-   });
-});
-
-// ── checkActiveGame ──────────────────────────────────────────────────
-
-describe("checkActiveGame", () => {
-   it("returns game_id when active game exists", async () => {
-      mockFetch.mockReturnValueOnce(jsonResponse({ game_id: "active1" }));
-      const result = await checkActiveGame("tok");
-      expect(result).toEqual({ ok: true, game_id: "active1" });
-   });
-
-   it("returns null game_id when no active game", async () => {
-      mockFetch.mockReturnValueOnce(jsonResponse({ game_id: null }));
-      const result = await checkActiveGame("tok");
-      expect(result).toEqual({ ok: true, game_id: null });
-   });
-
-   it("sends auth header", async () => {
-      mockFetch.mockReturnValueOnce(jsonResponse({ game_id: null }));
-      await checkActiveGame("my-tok");
-      expect(mockFetch.mock.calls[0][1].headers.Authorization).toBe(
-         "Bearer my-tok"
-      );
    });
 });
 

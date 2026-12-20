@@ -4,13 +4,11 @@ import PlayPage from "./play";
 import { renderWithProviders } from "@/test/helpers";
 
 vi.mock("@/lib/gameApi", () => ({
-   checkActiveGame: vi.fn().mockResolvedValue({ ok: true, game_id: null }),
    concedeGame: vi.fn(),
 }));
 
 vi.mock("@/lib/lobbyApi", () => ({
    getLobbyState: vi.fn(),
-   checkMultiplayerGameActive: vi.fn(),
 }));
 
 vi.mock("@/lib/multiplayerSession", () => ({

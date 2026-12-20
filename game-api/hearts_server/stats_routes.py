@@ -5,7 +5,7 @@ import json
 
 from flask import Blueprint, request, jsonify, g
 
-from hearts_server.extensions import db
+from hearts_server.extensions import db, limiter
 from hearts_server.models import (
     ActiveGame,
     DifficultyStats,
@@ -224,6 +224,7 @@ def _compute_newly_unlocked(
 
 
 @stats_bp.route("", methods=["GET"])
+@limiter.limit("120 per minute")
 @require_jwt
 def get_stats():
     stats = _get_or_create_stats(g.current_user.id)
@@ -232,6 +233,7 @@ def get_stats():
 
 
 @stats_bp.route("/record", methods=["POST"])
+@limiter.limit("60 per minute")
 @require_jwt
 def record_game():
     """Record stats for a completed game.
@@ -615,6 +617,7 @@ def record_game():
 
 
 @stats_bp.route("/by-category", methods=["GET"])
+@limiter.limit("120 per minute")
 @require_jwt
 def get_stats_by_category():
     """Return per-difficulty stats for the authenticated user, keyed by category."""
@@ -636,6 +639,7 @@ def get_stats_by_category():
 
 
 @stats_bp.route("/unlock", methods=["POST"])
+@limiter.limit("30 per minute")
 @require_jwt
 def unlock_achievement():
     """Unlock a UI-triggered achievement (e.g. geezer).

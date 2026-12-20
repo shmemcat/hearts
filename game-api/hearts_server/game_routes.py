@@ -10,16 +10,22 @@ import uuid
 from typing import Dict, Optional
 
 from flask import Blueprint, request, jsonify, current_app
+from sqlalchemy import or_
 
-from hearts_server.extensions import db
+from hearts_server.extensions import db, limiter
 from hearts_server.game.card import Card
 from hearts_server.game.runner import GameRunner
 from hearts_server.ai.factory import VALID_DIFFICULTIES, create_strategies
 from hearts_server.jwt_utils import get_current_user
 from hearts_server.models import ActiveGame, UserStats
 from hearts_server.stats_routes import _valid_utc_offset
-from hearts_server.storage_cleanup import data_for, retire_game
+from hearts_server.storage_cleanup import (
+    data_for,
+    retire_game,
+    unfinished_games_query,
+)
 from hearts_server.game_limits import check_creation, open_games, principal
+from hearts_server.time_utils import utcnow
 
 games_bp = Blueprint("games", __name__, url_prefix="/games")
 
@@ -60,8 +66,6 @@ def _save_to_db(
     game_id: str, runner: GameRunner, user_id: Optional[int] = None
 ) -> None:
     """Persist the current runner state to the database."""
-    from datetime import datetime
-
     row = ActiveGame.query.filter_by(game_id=game_id).first()
     if row is not None and row.is_multiplayer:
         raise ValueError("Cannot overwrite a multiplayer game from solo endpoints")
@@ -79,7 +83,7 @@ def _save_to_db(
         if data_for(row).get("_closed"):
             return
         row.state_json = runner.to_json()
-        row.updated_at = datetime.utcnow()
+        row.updated_at = utcnow()
     import json
     from flask import has_request_context
     data = json.loads(row.state_json)
@@ -106,6 +110,7 @@ def _evict_from_cache(game_id: str) -> None:
 
 
 @games_bp.route("/start", methods=["POST"])
+@limiter.limit("30 per minute")
 def start_game():
     """Create a new game. Body optional: { "player_name": "You", "seed": <int>, "difficulty": "easy" }.
     Accepts optional JWT to tie the game to a user account.
@@ -157,13 +162,18 @@ def start_game():
 
 
 @games_bp.route("/active", methods=["GET"])
+@limiter.limit("120 per minute")
 def get_active_game():
     """Return the authenticated user's active game_id, or null."""
     user = get_current_user()
     if not user:
         return jsonify({"error": "Authentication required"}), 401
-    row = next((row for row in ActiveGame.query.filter_by(user_id=user.id, is_multiplayer=False).order_by(ActiveGame.updated_at.desc())
-                if not data_for(row).get("state", {}).get("game_over")), None)
+    row = (
+        unfinished_games_query()
+        .filter_by(user_id=user.id, is_multiplayer=False)
+        .order_by(ActiveGame.updated_at.desc())
+        .first()
+    )
     return jsonify({"game_id": row.game_id if row else None})
 
 
@@ -178,6 +188,7 @@ def _is_your_turn(data: dict, seat: int, is_multiplayer: bool) -> bool:
 
 
 @games_bp.get("/saved")
+@limiter.limit("120 per minute")
 def saved_games():
     import json
 
@@ -185,10 +196,16 @@ def saved_games():
     if not user:
         return jsonify(error="Sign in to see your saved games."), 401
     games = []
-    for row in ActiveGame.query.order_by(ActiveGame.updated_at.desc()).all():
+    rows = (
+        unfinished_games_query()
+        .filter(or_(ActiveGame.is_multiplayer.is_(True), ActiveGame.user_id == user.id))
+        .order_by(ActiveGame.updated_at.desc())
+        .all()
+    )
+    for row in rows:
         data = json.loads(row.state_json)
         state = data.get("state", {})
-        if state.get("game_over"):
+        if data.get("_closed") or state.get("game_over"):
             continue
         mine = None
         if row.is_multiplayer:
@@ -211,6 +228,7 @@ def saved_games():
 
 
 @games_bp.route("/<game_id>", methods=["GET"])
+@limiter.limit("180 per minute")
 def get_game(game_id: str):
     """Return current game state for the frontend."""
     runner = _get_runner(game_id)
@@ -220,6 +238,7 @@ def get_game(game_id: str):
 
 
 @games_bp.post("/saved-guest")
+@limiter.limit("60 per minute")
 def saved_guest_games():
     import json
 
@@ -259,6 +278,7 @@ def saved_guest_games():
 
 
 @games_bp.route("/<game_id>/pass", methods=["POST"])
+@limiter.limit("60 per minute")
 def submit_pass(game_id: str):
     """Submit human's 3 cards to pass. Body: { "cards": ["As", "Kh", "2c"] }."""
     runner = _get_runner(game_id)
@@ -281,6 +301,7 @@ def submit_pass(game_id: str):
 
 
 @games_bp.route("/<game_id>/advance", methods=["POST"])
+@limiter.limit("180 per minute")
 def advance_game(game_id: str):
     """Run AI turns until human's turn or round end."""
     runner = _get_runner(game_id)
@@ -307,6 +328,7 @@ def advance_game(game_id: str):
 
 
 @games_bp.route("/<game_id>/play", methods=["POST"])
+@limiter.limit("180 per minute")
 def submit_play(game_id: str):
     """Play human's card. Body: { "card": "2c" }."""
     runner = _get_runner(game_id)
@@ -336,6 +358,7 @@ def submit_play(game_id: str):
 
 
 @games_bp.route("/<game_id>/concede", methods=["POST"])
+@limiter.limit("30 per minute")
 def concede_game(game_id: str):
     """Concede and delete the game. Records moon shots and wimp achievement for the authenticated user."""
     runner = _get_runner(game_id)

@@ -1,10 +1,11 @@
 from datetime import datetime
 from flask import Blueprint, request, jsonify
 from sqlalchemy import func
-from hearts_server.extensions import db
+from hearts_server.extensions import db, limiter
 from hearts_server.models import DifficultyStats, GameResult, UserStats
 from hearts_server.account_access import accounts
-from hearts_server.game_accounts import is_deleted
+from hearts_server.game_accounts import deleted_user_ids
+from hearts_server.time_utils import utcnow
 
 leaderboard_bp = Blueprint("leaderboard", __name__, url_prefix="/leaderboard")
 _VALID_CATEGORIES = {"easy", "medium", "hard", "harder", "hardest", "multiplayer"}
@@ -17,7 +18,7 @@ _CATEGORY_FOR_DS = {"easy": "easy", "medium": "medium", "multiplayer": "multipla
 
 
 def _first_of_month() -> datetime:
-    now = datetime.utcnow()
+    now = utcnow()
     return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
 
 
@@ -75,6 +76,7 @@ def _with_profiles(rows):
 
 
 @leaderboard_bp.route("", methods=["GET"])
+@limiter.limit("120 per minute")
 def get_leaderboard():
     category = request.args.get("category", "easy")
     if category == "achievements":
@@ -93,7 +95,9 @@ def _achievement_rankings():
     from .achievement_counts import achievement_count
 
     rows = [(stats.user_id, achievement_count(stats)) for stats in UserStats.query.all()]
-    rows = [(uid, count) for uid, count in rows if count > 0 and not is_deleted(uid)]
+    rows = [(uid, count) for uid, count in rows if count > 0]
+    deleted = deleted_user_ids([uid for uid, _ in rows])
+    rows = [(uid, count) for uid, count in rows if uid not in deleted]
     profiles = accounts().public_profiles([uid for uid, _ in rows])
     visible = [(profiles[uid], count) for uid, count in rows if uid in profiles]
     visible.sort(key=lambda item: (-item[1], item[0].username.lower(), item[0].id))
@@ -102,6 +106,7 @@ def _achievement_rankings():
 
 
 @leaderboard_bp.route("/reset-month", methods=["POST"])
+@limiter.limit("10 per minute")
 def reset_month():
     """Award monthly_star to users in any monthly top-10, then optionally
     archive old GameResult rows. Call via cron at month rollover."""
@@ -133,14 +138,14 @@ def reset_month():
         )
         for (uid,) in rows:
             awarded_users.add(uid)
+    deleted = deleted_user_ids(awarded_users)
+    eligible = [uid for uid in awarded_users if uid not in deleted]
     newly_awarded = 0
-    for uid in awarded_users:
-        if is_deleted(uid):
-            continue
-        stats = UserStats.query.filter_by(user_id=uid).first()
-        if stats and (not stats.monthly_star):
-            stats.monthly_star = True
-            newly_awarded += 1
+    if eligible:
+        for stats in UserStats.query.filter(UserStats.user_id.in_(eligible)).all():
+            if not stats.monthly_star:
+                stats.monthly_star = True
+                newly_awarded += 1
     db.session.commit()
     return (
         jsonify({"awarded": newly_awarded, "total_checked": len(awarded_users)}),

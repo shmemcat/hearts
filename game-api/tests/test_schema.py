@@ -29,6 +29,7 @@ def test_fresh_schema_owns_only_hearts_with_actual_account_foreign_keys(app):
 @pytest.mark.parametrize("revision", ["019", "018"])
 def test_legacy_adoption_retains_scores_preferences_saves_and_receipts(app, revision):
     from hearts_server.game_accounts import receipts
+    from hearts_server.time_utils import utcnow
 
     add_profile(app, 42, "preserved")
     db.session.add(UserPreferences(user_id=42, card_style="flourish"))
@@ -41,7 +42,7 @@ def test_legacy_adoption_retains_scores_preferences_saves_and_receipts(app, revi
         .values(
             user_id=90,
             request_id="a" * 32,
-            deleted_at=__import__("datetime").datetime.utcnow(),
+            deleted_at=utcnow(),
         )
     )
     db.session.execute(text("DROP TABLE hearts_alembic_version"))

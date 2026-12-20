@@ -76,10 +76,26 @@ def register_limits(app):
 
 def open_games(key):
     import json
+    from sqlalchemy import or_
     from .models import ActiveGame
+    from .storage_cleanup import unfinished_games_query
+
+    query = unfinished_games_query()
+    if isinstance(key, str) and key.startswith("account:"):
+        try:
+            uid = int(key.split(":", 1)[1])
+        except ValueError:
+            return 0
+        query = query.filter(
+            or_(ActiveGame.is_multiplayer.is_(True), ActiveGame.user_id == uid)
+        )
+    else:
+        query = query.filter(
+            or_(ActiveGame.is_multiplayer.is_(True), ActiveGame.user_id.is_(None))
+        )
 
     count = 0
-    for row in ActiveGame.query:
+    for row in query:
         data = json.loads(row.state_json)
         if data.get("_closed") or data.get("state", {}).get("game_over"):
             continue

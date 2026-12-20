@@ -1,10 +1,5 @@
 import { vi, beforeEach, afterEach } from "vitest";
-import {
-   createLobby,
-   getLobbyState,
-   checkMultiplayerGameActive,
-   concedeMultiplayerGame,
-} from "./lobbyApi";
+import { createLobby, getLobbyState, concedeMultiplayerGame } from "./lobbyApi";
 
 const mockFetch = vi.fn();
 
@@ -71,29 +66,6 @@ describe("getLobbyState", () => {
       );
       const result = await getLobbyState("NOPE");
       expect(result).toEqual({ ok: false, error: "Lobby not found" });
-   });
-});
-
-describe("checkMultiplayerGameActive", () => {
-   it("returns true when active", async () => {
-      mockFetch.mockReturnValueOnce(jsonResponse({ active: true }));
-      const result = await checkMultiplayerGameActive("game1");
-      expect(result).toBe(true);
-      expect(mockFetch.mock.calls[0][0]).toContain(
-         "/lobbies/game/game1/active"
-      );
-   });
-
-   it("returns false when inactive", async () => {
-      mockFetch.mockReturnValueOnce(jsonResponse({ active: false }));
-      const result = await checkMultiplayerGameActive("game2");
-      expect(result).toBe(false);
-   });
-
-   it("returns false on network error", async () => {
-      mockFetch.mockRejectedValueOnce(new Error("Network error"));
-      const result = await checkMultiplayerGameActive("game3");
-      expect(result).toBe(false);
    });
 });
 

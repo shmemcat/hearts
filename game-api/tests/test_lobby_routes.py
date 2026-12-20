@@ -1,10 +1,11 @@
 """Tests for lobby REST endpoints."""
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 import pytest
 from hearts_server.lobby import reset_store
 from hearts_server.multiplayer_socket import _runners
+from hearts_server.time_utils import utcnow
 
 
 @pytest.fixture(autouse=True)
@@ -73,7 +74,7 @@ class TestCheckGameActive:
             game_id="test123",
             is_multiplayer=True,
             state_json='{"account_links_version":1}',
-            updated_at=datetime.utcnow(),
+            updated_at=utcnow(),
         )
         db.session.add(game)
         db.session.commit()
@@ -86,7 +87,7 @@ class TestCheckGameActive:
         from hearts_server.extensions import db
         from hearts_server.models import ActiveGame
 
-        stale_time = datetime.utcnow() - timedelta(days=365)
+        stale_time = utcnow() - timedelta(days=365)
         game = ActiveGame(
             game_id="stale1",
             is_multiplayer=True,
@@ -125,7 +126,7 @@ class TestConcedeMultiplayer:
             game_id="game-abc",
             is_multiplayer=True,
             state_json=runner.to_json(),
-            updated_at=datetime.utcnow(),
+            updated_at=utcnow(),
         )
         db.session.add(row)
         db.session.commit()

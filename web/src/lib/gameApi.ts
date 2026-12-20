@@ -200,26 +200,6 @@ export async function concedeGame(
    return { ok: true, newly_unlocked: data.newly_unlocked ?? [] };
 }
 
-/** GET /games/active – check if the authenticated user has an active game */
-export async function checkActiveGame(
-   token: string
-): Promise<
-   { ok: true; game_id: string | null } | { ok: false; error: string }
-> {
-   const res = await fetch(`${base()}/games/active`, {
-      headers: { Authorization: `Bearer ${token}` },
-   });
-   const data = await parseJson<{ game_id: string | null } & GameApiError>(res);
-   if (!res.ok) {
-      return {
-         ok: false,
-         error:
-            (data as GameApiError).error ?? `Request failed (${res.status})`,
-      };
-   }
-   return { ok: true, game_id: (data as { game_id: string | null }).game_id };
-}
-
 // ── Stats ──────────────────────────────────────────────────────────────
 
 export type UserStatsResponse = {

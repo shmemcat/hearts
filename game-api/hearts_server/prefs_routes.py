@@ -1,6 +1,6 @@
 from flask import Blueprint, request, jsonify, g
 
-from hearts_server.extensions import db
+from hearts_server.extensions import db, limiter
 from hearts_server.models import UserPreferences
 from hearts_server.jwt_utils import require_jwt
 
@@ -27,6 +27,7 @@ def _get_or_create_prefs(user_id: int) -> UserPreferences:
 
 
 @prefs_bp.route("", methods=["GET"])
+@limiter.limit("120 per minute")
 @require_jwt
 def get_preferences():
     prefs = _get_or_create_prefs(g.current_user.id)
@@ -35,6 +36,7 @@ def get_preferences():
 
 
 @prefs_bp.route("", methods=["PATCH"])
+@limiter.limit("60 per minute")
 @require_jwt
 def update_preferences():
     data = request.get_json() or {}
