@@ -235,6 +235,8 @@ it("starts a rematch with fresh counts, credentials and seat", () => {
          game_id: "second",
          difficulty: "easy",
          seats: [],
+         seat_index: 3,
+         player_token: "player-token",
          seat_assignments: [{ player_token: "player-token", seat_index: 3 }],
       })
    );
@@ -250,6 +252,39 @@ it("starts a rematch with fresh counts, credentials and seat", () => {
    expect(screen.getByText("Your turn!")).toBeVisible();
    playTrick();
    expect(screen.getByTestId("seat-2")).toHaveTextContent("15");
+});
+
+it("starts a rematch from targeted seat_index without seat_assignments and ignores unassigned events", () => {
+   start();
+   act(() =>
+      mocks.again?.({
+         game_id: "ignored-game",
+         difficulty: "easy",
+         seats: [],
+         seat_index: null,
+         player_token: null,
+         seat_assignments: [],
+      })
+   );
+   expect(localStorage.getItem("hearts_mp_token_ignored-game")).toBeNull();
+   expect(mocks.connect).toHaveBeenCalledTimes(1);
+
+   act(() =>
+      mocks.again?.({
+         game_id: "third",
+         difficulty: "easy",
+         seats: [],
+         seat_index: 2,
+         player_token: "player-token",
+      })
+   );
+   expect(localStorage.getItem("hearts_mp_token_third")).toBe("player-token");
+   expect(localStorage.getItem("hearts_mp_seat_third")).toBe("2");
+   expect(mocks.connect).toHaveBeenLastCalledWith(
+      "third",
+      "player-token",
+      null
+   );
 });
 
 it("gives the player 15 seconds after dealing before reminding them", () => {

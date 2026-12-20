@@ -13,6 +13,9 @@ const mocks = vi.hoisted(() => ({
    update: null as ((state: LobbyState) => void) | null,
    session: null as ((event: LobbySessionEvent) => void) | null,
    joined: null as ((event: JoinAckEvent) => void) | null,
+   started: null as
+      | ((event: import("@/types/lobby").GameStartedEvent) => void)
+      | null,
    closed: null as (() => void) | null,
    disconnected: null as (() => void) | null,
    error: null as ((message: string) => void) | null,
@@ -56,7 +59,10 @@ vi.mock("@/lib/lobbySocket", () => ({
       mocks.error = cb;
       return vi.fn();
    },
-   onGameStarted: vi.fn(() => vi.fn()),
+   onGameStarted: (cb: typeof mocks.started) => {
+      mocks.started = cb;
+      return vi.fn();
+   },
 }));
 vi.mock("@/context/AuthContext", () => ({
    useAuth: () => ({ user: null }),
@@ -77,7 +83,6 @@ vi.mock("@/components/ui", () => ({
 const tokenKey = "hearts_lobby_token_ABC123";
 const lobby: LobbyState = {
    code: "ABC123",
-   host_token: "host-token",
    status: "waiting",
    game_id: null,
    seats: [
@@ -94,6 +99,7 @@ function renderLobby() {
          <MemoryRouter initialEntries={["/game/lobby/ABC123"]}>
             <Routes>
                <Route path="/game/lobby/:code" element={<LobbyPage />} />
+               <Route path="/game/multi-play" element={<div />} />
             </Routes>
          </MemoryRouter>
       </HelmetProvider>
@@ -150,7 +156,6 @@ it("moves the host crown and controls to the next host without reconnecting", as
    act(() =>
       mocks.update?.({
          ...joinedLobby,
-         host_token: "guest-token",
          seats: [
             { index: 0, status: "empty" },
             joinedLobby.seats[1],
@@ -265,7 +270,15 @@ it("keeps newer socket state when the initial request arrives late", async () =>
    renderLobby();
    act(() => {
       mocks.session?.({ player_token: "host-token", seat_index: 0 });
-      mocks.update?.({ ...lobby, host_token: "new-host" });
+      mocks.update?.({
+         ...lobby,
+         seats: [
+            { index: 0, status: "human", name: "Host", host: false },
+            { index: 1, status: "human", name: "NewHost", host: true },
+            { index: 2, status: "empty" },
+            { index: 3, status: "empty" },
+         ],
+      });
    });
    await act(async () => finishRequest({ ok: true, data: lobby }));
 
@@ -286,4 +299,46 @@ it("shows a finished lobby as closed instead of offering stale host controls", a
       await screen.findByText("Lobby has been closed.")
    ).toBeInTheDocument();
    expect(screen.queryByRole("button", { name: "Close Lobby" })).toBeNull();
+});
+
+it("stores only the recipient's own seat credentials from targeted game_started events", async () => {
+   localStorage.setItem(tokenKey, "guest-token");
+   renderLobby();
+   await screen.findByDisplayValue("ABC123");
+   act(() => mocks.session?.({ player_token: "guest-token", seat_index: 2 }));
+
+   act(() =>
+      mocks.started?.({
+         game_id: "game-99",
+         difficulty: "easy",
+         seat_index: 2,
+         player_token: "guest-token",
+         seats: lobby.seats,
+      })
+   );
+
+   expect(localStorage.getItem("hearts_mp_token_game-99")).toBe("guest-token");
+   expect(localStorage.getItem("hearts_mp_seat_game-99")).toBe("2");
+   expect(localStorage.getItem("hearts_mp_lobby_game-99")).toBe("ABC123");
+   expect(localStorage.getItem(tokenKey)).toBeNull();
+});
+
+it("does not store multiplayer seat credentials when a visitor receives game_started without a seat", async () => {
+   localStorage.removeItem(tokenKey);
+   renderLobby();
+   await screen.findByPlaceholderText("Your name");
+
+   act(() =>
+      mocks.started?.({
+         game_id: "game-spec",
+         difficulty: "easy",
+         seat_index: null,
+         player_token: null,
+         seat_assignments: [],
+         seats: lobby.seats,
+      })
+   );
+
+   expect(localStorage.getItem("hearts_mp_token_game-spec")).toBeNull();
+   expect(localStorage.getItem("hearts_mp_seat_game-spec")).toBeNull();
 });

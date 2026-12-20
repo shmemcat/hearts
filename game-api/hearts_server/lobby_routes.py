@@ -8,7 +8,9 @@ from hearts_server.extensions import limiter
 from hearts_server.lobby import create_lobby, get_lobby
 from hearts_server.models import ActiveGame
 from hearts_server.game_limits import check_creation, open_games, principal
+from hearts_server.jwt_utils import get_current_user
 from hearts_server.multiplayer_socket import (
+    SeatAuthError,
     concede_multiplayer_by_token,
 )
 
@@ -103,7 +105,17 @@ def concede_multiplayer(game_id: str):
 
     app = current_app._get_current_object()
     socketio = app.extensions["socketio"]
-    result = concede_multiplayer_by_token(game_id, player_token, socketio, app)
+    user = get_current_user()
+    try:
+        result = concede_multiplayer_by_token(
+            game_id,
+            player_token,
+            socketio,
+            app,
+            user_id=user.id if user else None,
+        )
+    except SeatAuthError as err:
+        return jsonify({"error": str(err)}), err.status_code
     if result is None:
         return jsonify({"error": "Game not found or seat not valid"}), 404
 

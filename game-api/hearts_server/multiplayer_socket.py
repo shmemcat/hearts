@@ -149,8 +149,22 @@ def _save_to_db(
     db.session.commit()
 
 
+class SeatAuthError(PermissionError):
+    """Raised when an authenticated seat action does not match the caller."""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 def _delete_game(game_id: str, *, runner=None, reason="completed", recorded_users=()) -> None:
-    retire_game(game_id, reason=reason, runner=runner, recorded_users=recorded_users)
+    retire_game(
+        game_id,
+        reason=reason,
+        runner=runner,
+        recorded_users=recorded_users,
+        is_multiplayer=True,
+    )
 
 
 def _room(game_id: str) -> str:
@@ -159,7 +173,7 @@ def _room(game_id: str) -> str:
 
 def _find_seat_by_token(runner: MultiplayerRunner, token: str) -> Optional[int]:
     for i, seat in enumerate(runner.seats):
-        if seat.player_token == token:
+        if seat.player_token == token and runner.is_active_human(i):
             return i
     return None
 
@@ -449,9 +463,10 @@ def _on_game_complete(game_id: str, runner: MultiplayerRunner, socketio) -> None
                         lobby.player_tokens.pop(seat.player_token, None)
                         lobby.seats[index] = None
                 token = runner.seats[index].player_token
-                timer = _disconnect_timers.pop(token, None)
-                if timer is not None:
-                    timer.cancel()
+                if token:
+                    timer = _disconnect_timers.pop(token, None)
+                    if timer is not None:
+                        timer.cancel()
             # Results sockets still represent people in the retained group.
             for info in _sid_to_game.values():
                 if info.get("game_id") != game_id or info.get("spectator"):
@@ -491,11 +506,18 @@ def _build_ops(socketio, app) -> GameOps:
 
 
 def concede_multiplayer_by_token(
-    game_id: str, player_token: str, socketio, app
+    game_id: str,
+    player_token: str,
+    socketio,
+    app,
+    *,
+    user_id: Optional[int] = None,
 ) -> Optional[str]:
     """Concede a multiplayer player by their player_token (for REST API use).
 
     Returns 'conceded', 'terminated', or None if the game/seat wasn't found.
+    Raises SeatAuthError if the seat belongs to a signed-in user that does
+    not match user_id.
     """
     runner = _get_runner(game_id)
     if runner is None:
@@ -508,7 +530,17 @@ def concede_multiplayer_by_token(
     if not seat.is_human or seat.conceded:
         return None
 
+    expected_uid = seat.user_id or _game_auth.get(game_id, {}).get(seat_idx)
+    if expected_uid is not None:
+        if user_id is None:
+            raise SeatAuthError("Authentication required", 401)
+        if user_id != expected_uid:
+            raise SeatAuthError("You can only concede your own seat", 403)
+
     _cancel_idle_timer(game_id, seat_idx)
+    timer = _disconnect_timers.pop(player_token, None)
+    if timer is not None:
+        timer.cancel()
 
     try:
         result = runner.concede_player(seat_idx)
@@ -650,8 +682,8 @@ def register_multiplayer_socket(socketio):
             if runner is None:
                 return False
 
-            join_room(_room(game_id))
             if runner.terminated:
+                join_room(_room(game_id))
                 _on_game_complete(game_id, runner, socketio)
                 return
 
@@ -662,13 +694,16 @@ def register_multiplayer_socket(socketio):
                     user = get_current_user()
                     if user is None:
                         user = _get_user_from_query_token()
-                    expected = runner.seats[seat_idx].user_id
-                    if (
-                        current_app.extensions.get("remote_accounts_enabled")
-                        and expected
-                        and (not user or user.id != expected)
-                    ):
+                    expected = (
+                        runner.seats[seat_idx].user_id
+                        or _game_auth.get(game_id, {}).get(seat_idx)
+                    )
+                    if expected:
+                        if not user or user.id != expected:
+                            return False
+                    elif user:
                         return False
+                    join_room(_room(game_id))
                     # Keep the first local offset across reconnects and server reloads.
                     if runner.seats[seat_idx].utc_offset_minutes is None:
                         runner.seats[seat_idx].utc_offset_minutes = offset
@@ -685,10 +720,9 @@ def register_multiplayer_socket(socketio):
                     if user:
                         auth = _game_auth.setdefault(game_id, {})
                         auth[seat_idx] = user.id
-                        runner.seats[seat_idx].user_id = user.id
                         _save_to_db(game_id, runner)
                         logger.info(
-                            "on_connect: stored auth game=%s seat=%d user=%d (auth_map=%s)",
+                            "on_connect: verified auth game=%s seat=%d user=%d (auth_map=%s)",
                             game_id,
                             seat_idx,
                             user.id,
@@ -696,7 +730,7 @@ def register_multiplayer_socket(socketio):
                         )
                     else:
                         logger.warning(
-                            "on_connect: no authenticated user for game=%s seat=%d",
+                            "on_connect: guest seat game=%s seat=%d",
                             game_id,
                             seat_idx,
                         )
@@ -710,6 +744,7 @@ def register_multiplayer_socket(socketio):
                     )
                     return
 
+            join_room(_room(game_id))
             _sid_to_game[request.sid] = {"game_id": game_id, "spectator": True}
             specs = _spectator_sids.setdefault(game_id, set())
             specs.add(request.sid)
@@ -736,8 +771,10 @@ def register_multiplayer_socket(socketio):
             emit("state", runner.get_state_for_spectator(), namespace="/multi")
         else:
             seat = info.get("seat_index")
-            if seat is not None:
+            if seat is not None and runner.is_active_human(seat):
                 emit("state", runner.get_state_for_player(seat), namespace="/multi")
+            else:
+                emit("state", runner.get_state_for_spectator(), namespace="/multi")
 
         _try_unstick_game(game_id, runner, socketio)
 
@@ -890,6 +927,11 @@ def register_multiplayer_socket(socketio):
             return {"status": "error"}
 
         _cancel_idle_timer(game_id, seat_idx)
+        token = runner.seats[seat_idx].player_token
+        if token:
+            timer = _disconnect_timers.pop(token, None)
+            if timer is not None:
+                timer.cancel()
 
         try:
             result = runner.concede_player(seat_idx)
@@ -912,7 +954,6 @@ def register_multiplayer_socket(socketio):
         _sid_to_game[request.sid] = {"game_id": game_id, "spectator": True}
         specs = _spectator_sids.setdefault(game_id, set())
         specs.add(request.sid)
-        token = runner.seats[seat_idx].player_token
         if token:
             _token_to_sid.pop(token, None)
 

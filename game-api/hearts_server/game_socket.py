@@ -22,7 +22,7 @@ _sid_to_icon: Dict[str, str] = runtime_state("hearts_server.game_icons")
 
 def _lookup_player_icon(game_id: str) -> str:
     """Resolve the human player's profile icon from the ActiveGame's user."""
-    row = ActiveGame.query.filter_by(game_id=game_id).first()
+    row = ActiveGame.query.filter_by(game_id=game_id, is_multiplayer=False).first()
     if row and row.user_id:
         user = (
             request.environ.get("cards.game_icon")

@@ -106,11 +106,12 @@ def is_deleted(user_id, game=None):
 def _legacy_games():
     from hearts_server.models import ActiveGame
 
+    rows = db.session.execute(
+        select(ActiveGame.state_json).where(ActiveGame.is_multiplayer.is_(True))
+    ).scalars()
     return any(
-        (
-            json.loads(row.state_json).get("account_links_version", 0) < 1
-            for row in ActiveGame.query.filter_by(is_multiplayer=True)
-        )
+        json.loads(state_json).get("account_links_version", 0) < 1
+        for state_json in rows
     )
 
 
@@ -455,7 +456,8 @@ def install_socket_dispatch(socketio):
                         from hearts_server.account_access import accounts
 
                         row = ActiveGame.query.filter_by(
-                            game_id=request.args.get("game_id")
+                            game_id=request.args.get("game_id"),
+                            is_multiplayer=False,
                         ).first()
                         if row and row.user_id:
                             request.environ["cards.game_icon"] = (

@@ -360,6 +360,7 @@ class MultiplayerRunner:
         if not seat.is_human or seat.conceded:
             raise ValueError("Seat is not an active human")
         seat.conceded = True
+        seat.player_token = None
         seat.name = f"{seat.name} (Bot)"
 
         # Remove any pending pass from this player (AI will generate it)
@@ -397,8 +398,12 @@ class MultiplayerRunner:
             )
         # Submitted cards still belong to the engine hand until every player
         # has passed, but must not reappear when this player reconnects.
-        pending_pass = self._pending_passes.get(seat_index, [])
-        my_hand = [c.to_code() for c in s.hand(seat_index) if c not in pending_pass]
+        # Conceded or bot seats never expose hidden cards.
+        if self._is_active_human(seat_index):
+            pending_pass = self._pending_passes.get(seat_index, [])
+            my_hand = [c.to_code() for c in s.hand(seat_index) if c not in pending_pass]
+        else:
+            my_hand = []
         legal_plays: List[str] = []
         if (
             s.phase == Phase.PLAYING

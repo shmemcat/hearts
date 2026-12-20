@@ -79,7 +79,9 @@ export default function LobbyPage() {
    // Host controls require the server to confirm this connection's seat.
    const [mySeat, setMySeat] = useState<number | null>(null);
    const isHost =
-      mySeat != null && myToken != null && lobby?.host_token === myToken;
+      mySeat != null &&
+      myToken != null &&
+      lobby?.seats.find((s) => s.index === mySeat)?.host === true;
 
    // On mount: check localStorage for existing seat info
    useEffect(() => {
@@ -144,18 +146,16 @@ export default function LobbyPage() {
 
       const unsubStarted = onGameStarted((event) => {
          const gameId = event.game_id;
-         const token = myTokenRef.current;
-         if (token) {
-            const assignment = event.seat_assignments.find(
-               (a) => a.player_token === token
-            );
-            if (assignment) {
-               localStorage.setItem(MP_TOKEN_KEY(gameId), token);
-               localStorage.setItem(
-                  MP_SEAT_KEY(gameId),
-                  String(assignment.seat_index)
-               );
-            }
+         const token = event.player_token ?? myTokenRef.current;
+         const seatIndex =
+            event.seat_index ??
+            (token
+               ? event.seat_assignments?.find((a) => a.player_token === token)
+                    ?.seat_index
+               : undefined);
+         if (token && seatIndex != null) {
+            localStorage.setItem(MP_TOKEN_KEY(gameId), token);
+            localStorage.setItem(MP_SEAT_KEY(gameId), String(seatIndex));
          }
          localStorage.setItem(MP_LOBBY_KEY(gameId), upperCode);
          localStorage.removeItem(LOBBY_TOKEN_KEY(upperCode));

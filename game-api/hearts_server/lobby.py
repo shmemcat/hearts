@@ -72,7 +72,6 @@ class Lobby:
                 )
         return {
             "code": self.code,
-            "host_token": self.host_token,
             "seats": seats,
             "status": self.status,
             "game_id": self.game_id,

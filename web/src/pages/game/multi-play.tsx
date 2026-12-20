@@ -568,22 +568,21 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
 
       const unsubPlayAgain = onMultiPlayAgainStarted((event) => {
          const newGameId = event.game_id;
-         if (playerToken && lobbyCode) {
-            const assignment = event.seat_assignments.find(
-               (a) => a.player_token === playerToken
-            );
-            if (assignment) {
-               localStorage.setItem(MP_TOKEN_KEY(newGameId), playerToken);
-               localStorage.setItem(
-                  MP_SEAT_KEY(newGameId),
-                  String(assignment.seat_index)
+         const token = event.player_token ?? playerToken;
+         if (token && lobbyCode) {
+            const seatIndex =
+               event.seat_index ??
+               event.seat_assignments?.find((a) => a.player_token === token)
+                  ?.seat_index;
+            if (seatIndex != null) {
+               localStorage.setItem(MP_TOKEN_KEY(newGameId), token);
+               localStorage.setItem(MP_SEAT_KEY(newGameId), String(seatIndex));
+               localStorage.setItem(MP_LOBBY_KEY(newGameId), lobbyCode);
+               localStorage.setItem(LOBBY_TOKEN_KEY(lobbyCode), token);
+               navigate(
+                  `/game/multi-play?game_id=${encodeURIComponent(newGameId)}`
                );
             }
-            localStorage.setItem(MP_LOBBY_KEY(newGameId), lobbyCode);
-            localStorage.setItem(LOBBY_TOKEN_KEY(lobbyCode), playerToken);
-            navigate(
-               `/game/multi-play?game_id=${encodeURIComponent(newGameId)}`
-            );
          }
       });
 

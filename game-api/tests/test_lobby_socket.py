@@ -167,8 +167,12 @@ def test_next_arrival_receives_host_controls_after_departure(lobby_sockets, depa
         host = connect(lobby, lobby.host_token)
         host.emit("leave", namespace="/lobby")
 
-    assert received(first, "lobby_update")[-1]["host_token"] == first_token
-    assert received(later, "lobby_update")[-1]["host_token"] == first_token
+    first_update = received(first, "lobby_update")[-1]
+    later_update = received(later, "lobby_update")[-1]
+    assert "host_token" not in first_update
+    assert "host_token" not in later_update
+    assert [s["index"] for s in first_update["seats"] if s.get("host")] == [3]
+    assert [s["index"] for s in later_update["seats"] if s.get("host")] == [3]
     later.emit("close_lobby", namespace="/lobby")
     assert received(later, "error") == [
         {"message": "Only the host can close the lobby"}

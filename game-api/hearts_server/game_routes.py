@@ -42,11 +42,11 @@ def reset_store() -> None:
 
 
 def _get_runner(game_id: str) -> Optional[GameRunner]:
-    """Look up a GameRunner: in-memory cache first, then DB fallback."""
+    """Look up a solo GameRunner: in-memory cache first, then DB fallback."""
     runner = _store.get(game_id)
     if runner is not None:
         return runner
-    row = ActiveGame.query.filter_by(game_id=game_id).first()
+    row = ActiveGame.query.filter_by(game_id=game_id, is_multiplayer=False).first()
     if row is None:
         return None
     if data_for(row).get("_closed"):
@@ -63,6 +63,8 @@ def _save_to_db(
     from datetime import datetime
 
     row = ActiveGame.query.filter_by(game_id=game_id).first()
+    if row is not None and row.is_multiplayer:
+        raise ValueError("Cannot overwrite a multiplayer game from solo endpoints")
     guest_key = data_for(row).get("_guest_key") if row else None
     if row is None:
         row = ActiveGame(
@@ -70,6 +72,7 @@ def _save_to_db(
             user_id=user_id,
             difficulty=runner.difficulty,
             state_json=runner.to_json(),
+            is_multiplayer=False,
         )
         db.session.add(row)
     else:
@@ -90,7 +93,7 @@ def _save_to_db(
 
 def _delete_game(game_id: str) -> None:
     """Close gameplay while retaining a compactable receipt for old requests."""
-    retire_game(game_id, reason="conceded")
+    retire_game(game_id, reason="conceded", is_multiplayer=False)
 
 
 def _evict_from_cache(game_id: str) -> None:
@@ -150,7 +153,7 @@ def get_active_game():
     user = get_current_user()
     if not user:
         return jsonify({"error": "Authentication required"}), 401
-    row = next((row for row in ActiveGame.query.filter_by(user_id=user.id).order_by(ActiveGame.updated_at.desc())
+    row = next((row for row in ActiveGame.query.filter_by(user_id=user.id, is_multiplayer=False).order_by(ActiveGame.updated_at.desc())
                 if not data_for(row).get("state", {}).get("game_over")), None)
     return jsonify({"game_id": row.game_id if row else None})
 
@@ -319,7 +322,7 @@ def concede_game(game_id: str):
         return jsonify({"error": "Game not found"}), 404
 
     newly_unlocked: list[str] = []
-    active_game = ActiveGame.query.filter_by(game_id=game_id).first()
+    active_game = ActiveGame.query.filter_by(game_id=game_id, is_multiplayer=False).first()
 
     user = get_current_user()
     if user:

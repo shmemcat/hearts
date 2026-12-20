@@ -22,7 +22,19 @@ from hearts_server.lobby import (
     cancel_disconnect_timer,
 )
 from hearts_server.multiplayer_socket import create_multiplayer_game
-from hearts_server.jwt_utils import get_current_user
+from hearts_server.jwt_utils import get_current_user, get_user_from_token
+
+
+def _current_socket_user(credentials=None):
+    user = get_current_user()
+    if user is None:
+        raw = (
+            credentials.get("auth_token") if isinstance(credentials, dict) else None
+        ) or request.args.get("auth_token")
+        token = raw.strip() if isinstance(raw, str) else ""
+        if token:
+            user = get_user_from_token(token)
+    return user
 
 LOBBY_RECONNECT_SECONDS = 120
 
@@ -42,6 +54,29 @@ def _broadcast_lobby_update(lobby: Lobby) -> None:
 
 def _emit_lobby_update_to(lobby: Lobby, sid: str) -> None:
     emit("lobby_update", lobby.to_dict(), to=sid, namespace="/lobby")
+
+
+def _game_started_payload(
+    lobby: Lobby,
+    game_id: str,
+    difficulty: str,
+    *,
+    seat_index: Optional[int] = None,
+    player_token: Optional[str] = None,
+) -> dict:
+    assignments = (
+        [{"seat_index": seat_index, "player_token": player_token}]
+        if seat_index is not None and player_token
+        else []
+    )
+    return {
+        "game_id": game_id,
+        "difficulty": difficulty,
+        "seat_index": seat_index,
+        "player_token": player_token,
+        "seat_assignments": assignments,
+        "seats": lobby.to_dict()["seats"],
+    }
 
 
 def _lobby_connections(lobby: Lobby):
@@ -120,11 +155,10 @@ def register_lobby_socket(socketio, app):
             emit("error", {"message": "Lobby not found"}, namespace="/lobby")
             return False
 
-        join_room(f"lobby:{code}")
-        _sid_to_lobby[request.sid] = (code, None)
-        _empty_lobbies.pop(code, None)
-
         if lobby.status == "finished":
+            join_room(f"lobby:{code}")
+            _sid_to_lobby[request.sid] = (code, None)
+            _empty_lobbies.pop(code, None)
             emit("lobby_closed", {}, namespace="/lobby")
             return
 
@@ -133,19 +167,17 @@ def register_lobby_socket(socketio, app):
             seat_idx = lobby.player_tokens[player_token]
             seat = lobby.seats[seat_idx]
             if seat and not seat.is_ai:
-                user = get_current_user()
-                if (
-                    app.extensions.get("remote_accounts_enabled")
-                    and seat.user_id
-                    and (not user or user.id != seat.user_id)
-                ):
+                user = _current_socket_user(credentials)
+                if seat.user_id:
+                    if not user or user.id != seat.user_id:
+                        return False
+                elif user:
                     return False
+                join_room(f"lobby:{code}")
                 _sid_to_lobby[request.sid] = (code, player_token)
+                _empty_lobbies.pop(code, None)
                 _lobby_departures.pop((code, player_token), None)
                 seat.sid = request.sid
-                user = get_current_user()
-                if user:
-                    seat.user_id = user.id
                 cancel_disconnect_timer(lobby, player_token)
                 lobby.touch()
                 emit(
@@ -158,18 +190,20 @@ def register_lobby_socket(socketio, app):
                     # A sleeping phone may have missed the original start event.
                     emit(
                         "game_started",
-                        {
-                            "game_id": lobby.game_id,
-                            "difficulty": lobby.difficulty,
-                            "seat_assignments": [
-                                {"seat_index": seat_idx, "player_token": player_token}
-                            ],
-                            "seats": lobby.to_dict()["seats"],
-                        },
+                        _game_started_payload(
+                            lobby,
+                            lobby.game_id,
+                            lobby.difficulty,
+                            seat_index=seat_idx,
+                            player_token=player_token,
+                        ),
                         namespace="/lobby",
                     )
                 return
 
+        join_room(f"lobby:{code}")
+        _sid_to_lobby[request.sid] = (code, None)
+        _empty_lobbies.pop(code, None)
         emit(
             "lobby_session",
             {"seat_index": None, "player_token": None},
@@ -179,8 +213,7 @@ def register_lobby_socket(socketio, app):
         if lobby.status == "playing" and lobby.game_id:
             emit(
                 "game_started",
-                {"game_id": lobby.game_id, "difficulty": lobby.difficulty,
-                 "seat_assignments": [], "seats": lobby.to_dict()["seats"]},
+                _game_started_payload(lobby, lobby.game_id, lobby.difficulty),
                 namespace="/lobby",
             )
 
@@ -218,7 +251,7 @@ def register_lobby_socket(socketio, app):
 
         try:
             from hearts_server.game_limits import ensure_capacity, open_games, principal
-            user = get_current_user()
+            user = _current_socket_user()
             key = principal(user.id if user else None)
             ensure_capacity(open_games(key))
             seat_idx, token = join_lobby(
@@ -234,7 +267,6 @@ def register_lobby_socket(socketio, app):
         seat = lobby.seats[seat_idx]
         if seat:
             seat.sid = request.sid
-            user = get_current_user()
             seat.user_id = user.id if user else None
             seat.guest_key = key if not user else None
 
@@ -351,35 +383,44 @@ def register_lobby_socket(socketio, app):
 
         create_multiplayer_game(game_id, code, difficulty, seats_data, socketio)
 
-        seat_assignments = []
-        for i, seat in enumerate(lobby.seats):
-            if seat and not seat.is_ai and seat.player_token:
-                seat_assignments.append(
-                    {
-                        "seat_index": i,
-                        "player_token": seat.player_token,
-                    }
+        for sid, (sid_code, sid_token) in list(_sid_to_lobby.items()):
+            if sid_code != code:
+                continue
+            if sid_token and sid_token in lobby.player_tokens:
+                seat_idx = lobby.player_tokens[sid_token]
+                payload = _game_started_payload(
+                    lobby,
+                    game_id,
+                    difficulty,
+                    seat_index=seat_idx,
+                    player_token=sid_token,
                 )
-
-        game_payload = {
-            "game_id": game_id,
-            "difficulty": difficulty,
-            "seat_assignments": seat_assignments,
-            "seats": lobby.to_dict()["seats"],
-        }
-
-        emit(
-            "game_started",
-            game_payload,
-            room=f"lobby:{code}",
-            namespace="/lobby",
-        )
+            else:
+                payload = _game_started_payload(lobby, game_id, difficulty)
+            socketio.emit("game_started", payload, to=sid, namespace="/lobby")
 
         if lobby.previous_game_id:
-            socketio.emit(
-                "play_again_started",
-                game_payload,
-                room=f"game:{lobby.previous_game_id}",
-                namespace="/multi",
-            )
+            from hearts_server.multiplayer_socket import _sid_to_game
+
+            prev_game_id = lobby.previous_game_id
+            for sid, sid_info in list(_sid_to_game.items()):
+                if sid_info.get("game_id") != prev_game_id:
+                    continue
+                sid_token = (
+                    None if sid_info.get("spectator") else sid_info.get("player_token")
+                )
+                if sid_token and sid_token in lobby.player_tokens:
+                    seat_idx = lobby.player_tokens[sid_token]
+                    payload = _game_started_payload(
+                        lobby,
+                        game_id,
+                        difficulty,
+                        seat_index=seat_idx,
+                        player_token=sid_token,
+                    )
+                else:
+                    payload = _game_started_payload(lobby, game_id, difficulty)
+                socketio.emit(
+                    "play_again_started", payload, to=sid, namespace="/multi"
+                )
             lobby.previous_game_id = None

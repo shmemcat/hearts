@@ -27,22 +27,29 @@ def close_data(data, reason, *, recorded_users=(), now=None):
     return data
 
 
-def evict(game_id):
+def evict(game_id, *, is_multiplayer=None):
     from . import game_routes, multiplayer_socket
 
-    game_routes._store.pop(game_id, None)
-    multiplayer_socket._runners.pop(game_id, None)
+    if is_multiplayer is not True:
+        game_routes._store.pop(game_id, None)
+    if is_multiplayer is not False:
+        multiplayer_socket._runners.pop(game_id, None)
 
 
-def retire_game(game_id, *, reason="completed", runner=None, recorded_users=()):
-    row = ActiveGame.query.filter_by(game_id=game_id).first()
+def retire_game(
+    game_id, *, reason="completed", runner=None, recorded_users=(), is_multiplayer=None
+):
+    filters = {"game_id": game_id}
+    if is_multiplayer is not None:
+        filters["is_multiplayer"] = is_multiplayer
+    row = ActiveGame.query.filter_by(**filters).first()
     if row:
         previous = data_for(row)
         data = runner.to_dict() if runner and not previous.get("_closed") else previous
         row.state_json = json.dumps(
             close_data(data, reason, recorded_users=recorded_users)
         )
-    evict(game_id)
+    evict(game_id, is_multiplayer=is_multiplayer)
     db.session.commit()
 
 
