@@ -1,0 +1,14 @@
+{
+  "name": "hearts-arena-bot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Hearts Arena WASI WebAssembly port of Emily's Hard AI (determinized Monte Carlo + moon rollouts).",
+  "scripts": {
+    "build": "asc assembly/index.ts --target release",
+    "test": "node test/verify-bot.mjs"
+  },
+  "devDependencies": {
+    "@assemblyscript/wasi-shim": "0.1.0",
+    "assemblyscript": "0.28.20"
+  }
+}
