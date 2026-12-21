@@ -5,6 +5,7 @@ import json
 
 from flask import Blueprint, request, jsonify, g
 
+from hearts_server.account_http import json_object_body
 from hearts_server.extensions import db, limiter
 from hearts_server.models import (
     ActiveGame,
@@ -250,7 +251,9 @@ def record_game():
 
     Returns { "stats": {...}, "newly_unlocked": [...] }
     """
-    data = request.get_json() or {}
+    data = json_object_body()
+    if data is None:
+        return jsonify({"error": "JSON object body required"}), 400
     game_id = data.get("game_id")
     final_score = data.get("final_score")
     won = data.get("won", False)
@@ -259,12 +262,44 @@ def record_game():
     all_scores = data.get("all_scores", [])
     hearts_broken_count = data.get("hearts_broken_count", 0)
 
-    if not game_id or final_score is None:
+    if (
+        not isinstance(game_id, str)
+        or not game_id.strip()
+        or len(game_id) > 64
+        or final_score is None
+    ):
         return jsonify({"error": "game_id and final_score are required"}), 400
+
+    if not isinstance(won, bool):
+        return jsonify({"error": "Invalid boolean value for won"}), 400
+
+    if not isinstance(all_scores, list):
+        return jsonify({"error": "Invalid numeric values"}), 400
+
+    raw_difficulty = data.get("difficulty")
+    if raw_difficulty is None or raw_difficulty == "":
+        requested_difficulty = "easy"
+    elif (
+        isinstance(raw_difficulty, str)
+        and raw_difficulty.strip().lower() in DIFFICULTY_TO_CATEGORY
+    ):
+        requested_difficulty = raw_difficulty.strip().lower()
+    else:
+        return jsonify({"error": "Invalid difficulty"}), 400
 
     utc_offset_minutes = data.get("utc_offset_minutes")
     if utc_offset_minutes is not None and not _valid_utc_offset(utc_offset_minutes):
         return jsonify({"error": "Invalid local time offset"}), 400
+
+    numeric_fields = (
+        final_score,
+        moon_shot_count,
+        round_count,
+        hearts_broken_count,
+        *all_scores,
+    )
+    if any(isinstance(v, bool) for v in numeric_fields):
+        return jsonify({"error": "Invalid numeric values"}), 400
 
     try:
         final_score = int(final_score)
@@ -325,40 +360,10 @@ def record_game():
             and not receipt.get("_unknown_start")
             and _valid_utc_offset(utc_off)
         ):
-            utc_dt = active_game.created_at.replace(tzinfo=timezone.utc)
-            local_dt = utc_dt.astimezone(timezone(timedelta(minutes=-int(utc_off))))
-            hour = local_dt.hour
-            m, d, y = local_dt.month, local_dt.day, local_dt.year
-            if hour < 5 and not stats.night_owl:
-                stats.night_owl = True
-                newly_unlocked.append("night_owl")
-            if 5 <= hour < 8 and not stats.early_bird:
-                stats.early_bird = True
-                newly_unlocked.append("early_bird")
-            if m == 2 and d == 14 and not stats.lonely_heart:
-                stats.lonely_heart = True
-                newly_unlocked.append("lonely_heart")
-            if m == 1 and d == 1 and not stats.new_year:
-                stats.new_year = True
-                newly_unlocked.append("new_year")
-            if m == 3 and d == 17 and not stats.lucky_clover:
-                stats.lucky_clover = True
-                newly_unlocked.append("lucky_clover")
-            if date(y, m, d) == _easter_date(y) and not stats.easter_egg:
-                stats.easter_egg = True
-                newly_unlocked.append("easter_egg")
-            if m == 7 and d == 4 and not stats.fireworks:
-                stats.fireworks = True
-                newly_unlocked.append("fireworks")
-            if m == 10 and d == 31 and not stats.spooky:
-                stats.spooky = True
-                newly_unlocked.append("spooky")
-            if date(y, m, d) == _thanksgiving_date(y) and not stats.thankful:
-                stats.thankful = True
-                newly_unlocked.append("thankful")
-            if m == 12 and d == 25 and not stats.christmas_spirit:
-                stats.christmas_spirit = True
-                newly_unlocked.append("christmas_spirit")
+            for badge in _calendar_achievements(active_game.created_at, utc_off):
+                if not getattr(stats, badge):
+                    setattr(stats, badge, True)
+                    newly_unlocked.append(badge)
         db.session.commit()
         return (
             jsonify({"stats": stats.to_dict(), "newly_unlocked": newly_unlocked}),
@@ -393,46 +398,28 @@ def record_game():
             if "human_hearts_broken" in receipt:
                 hearts_broken_count = int(receipt.get("human_hearts_broken") or 0)
     else:
-        difficulty = data.get("difficulty") or "easy"
-    started_after_midnight = False
-    started_early_morning = False
-    is_valentines = False
-    is_new_year = False
-    is_st_patricks = False
-    is_easter = False
-    is_independence = False
-    is_halloween = False
-    is_thanksgiving = False
-    is_christmas = False
-    if active_game and active_game.created_at:
-        if active_game.is_multiplayer and my_mp_seat is not None:
-            seat_offset = receipt.get("seats", [])[my_mp_seat].get("utc_offset_minutes")
-            if _valid_utc_offset(seat_offset):
-                utc_offset_minutes = seat_offset
-        elif not active_game.is_multiplayer:
-            saved_offset = receipt.get("utc_offset_minutes")
-            if _valid_utc_offset(saved_offset):
-                utc_offset_minutes = saved_offset
-        utc_dt = active_game.created_at.replace(tzinfo=timezone.utc)
-        if utc_offset_minutes is not None:
-            local_dt = utc_dt.astimezone(
-                timezone(timedelta(minutes=-int(utc_offset_minutes)))
+        difficulty = requested_difficulty
+    calendar_badges: list[str] = []
+    if active_game and active_game.created_at and not receipt.get("_unknown_start"):
+        if active_game.is_multiplayer:
+            seats = receipt.get("seats")
+            seat_offset = (
+                seats[my_mp_seat].get("utc_offset_minutes")
+                if my_mp_seat is not None
+                and isinstance(seats, list)
+                and my_mp_seat < len(seats)
+                and isinstance(seats[my_mp_seat], dict)
+                else None
             )
+            effective_offset = seat_offset if _valid_utc_offset(seat_offset) else None
         else:
-            local_dt = utc_dt
-        hour = local_dt.hour
-        started_after_midnight = hour < 5
-        started_early_morning = 5 <= hour < 8
-        started_dt = local_dt
-        m, d, y = started_dt.month, started_dt.day, started_dt.year
-        is_valentines = m == 2 and d == 14
-        is_new_year = m == 1 and d == 1
-        is_st_patricks = m == 3 and d == 17
-        is_easter = date(y, m, d) == _easter_date(y)
-        is_independence = m == 7 and d == 4
-        is_halloween = m == 10 and d == 31
-        is_thanksgiving = date(y, m, d) == _thanksgiving_date(y)
-        is_christmas = m == 12 and d == 25
+            saved_offset = receipt.get("utc_offset_minutes")
+            effective_offset = (
+                saved_offset if _valid_utc_offset(saved_offset) else utc_offset_minutes
+            )
+        calendar_badges = _calendar_achievements(
+            active_game.created_at, effective_offset
+        )
 
     opponent_scores = [s for s in all_scores if s != final_score] if all_scores else []
     if len(opponent_scores) == len(all_scores) and all_scores:
@@ -499,30 +486,13 @@ def record_game():
         elif difficulty == "hardest":
             stats.hardest_wins += 1
 
-    if started_after_midnight and not stats.night_owl:
-        stats.night_owl = True
+    for badge in calendar_badges:
+        if not getattr(stats, badge):
+            setattr(stats, badge, True)
     if won and final_score == 7 and not stats.lucky_seven:
         stats.lucky_seven = True
     if moon_shot_count >= 2 and not stats.double_moon:
         stats.double_moon = True
-    if started_early_morning and not stats.early_bird:
-        stats.early_bird = True
-    if is_valentines and not stats.lonely_heart:
-        stats.lonely_heart = True
-    if is_new_year and not stats.new_year:
-        stats.new_year = True
-    if is_st_patricks and not stats.lucky_clover:
-        stats.lucky_clover = True
-    if is_easter and not stats.easter_egg:
-        stats.easter_egg = True
-    if is_independence and not stats.fireworks:
-        stats.fireworks = True
-    if is_halloween and not stats.spooky:
-        stats.spooky = True
-    if is_thanksgiving and not stats.thankful:
-        stats.thankful = True
-    if is_christmas and not stats.christmas_spirit:
-        stats.christmas_spirit = True
     if won and opponent_scores and not stats.photo_finish:
         margin = min(opponent_scores) - final_score
         if margin == 1:
@@ -647,10 +617,12 @@ def unlock_achievement():
     Body: { "achievement": "geezer" }
     Returns { "stats": {...}, "newly_unlocked": [...] }
     """
-    data = request.get_json() or {}
+    data = json_object_body()
+    if data is None:
+        return jsonify({"error": "JSON object body required"}), 400
     achievement = data.get("achievement", "")
 
-    if achievement not in _UNLOCK_WHITELIST:
+    if not isinstance(achievement, str) or achievement not in _UNLOCK_WHITELIST:
         return jsonify({"error": f"Unknown achievement: {achievement}"}), 400
 
     stats = _get_or_create_stats(g.current_user.id)

@@ -264,6 +264,7 @@ def _on_game_complete(game_id: str, runner: MultiplayerRunner, socketio) -> None
     """Record stats for authenticated players and clean up."""
     _cancel_all_idle_timers(game_id)
     existing = ActiveGame.query.filter_by(game_id=game_id).first()
+    lobby_code = existing.lobby_code if existing else None
     previous = data_for(existing)
     if previous.get("_closed") and (previous["_closed"] != "completed" or previous.get("_completion_handled")):
         return
@@ -299,6 +300,8 @@ def _on_game_complete(game_id: str, runner: MultiplayerRunner, socketio) -> None
         round_count = runner.state.round
 
         active = ActiveGame.query.filter_by(game_id=game_id).first()
+        if active and active.lobby_code:
+            lobby_code = active.lobby_code
 
         unlocked_per_seat: Dict[int, list] = {}
 
@@ -484,8 +487,8 @@ def _on_game_complete(game_id: str, runner: MultiplayerRunner, socketio) -> None
         db.session.rollback()
         committed_user_ids = []
 
-    if active and active.lobby_code:
-        lobby = get_lobby(active.lobby_code)
+    if lobby_code:
+        lobby = get_lobby(lobby_code)
         if lobby:
             from hearts_server.lobby_socket import schedule_lobby_disconnect
 

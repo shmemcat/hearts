@@ -286,7 +286,11 @@ def register_private_game_api(app):
             or not expected
             or len(token) > 1024
             or (not token.startswith("Bearer "))
-            or (not secrets.compare_digest(token[7:], expected))
+            or (
+                not secrets.compare_digest(
+                    token[7:].encode("utf-8"), expected.encode("utf-8")
+                )
+            )
         ):
             return (jsonify(error="Unauthorized"), 401)
         from hearts_server.account_http import body
@@ -328,12 +332,30 @@ def register_private_game_api(app):
                     for code in request.environ.pop("hearts.cleaned_lobbies", set()):
                         lobby = get_lobby(code)
                         if lobby:
-                            app.extensions["socketio"].emit(
-                                "lobby_update",
-                                lobby.to_dict(),
-                                room=f"lobby:{code}",
-                                namespace="/lobby",
-                            )
+                            if lobby.status == "finished":
+                                app.extensions["socketio"].emit(
+                                    "lobby_closed",
+                                    {},
+                                    room=f"lobby:{code}",
+                                    namespace="/lobby",
+                                )
+                            else:
+                                app.extensions["socketio"].emit(
+                                    "lobby_update",
+                                    lobby.to_dict(),
+                                    room=f"lobby:{code}",
+                                    namespace="/lobby",
+                                )
+                                if lobby.previous_game_id:
+                                    host_seat = lobby.player_tokens.get(
+                                        lobby.host_token
+                                    )
+                                    app.extensions["socketio"].emit(
+                                        "host_changed",
+                                        {"host_seat": host_seat},
+                                        room=f"game:{lobby.previous_game_id}",
+                                        namespace="/multi",
+                                    )
                     changed = request.environ.pop("hearts.cleaned_games", set())
                     if changed:
                         app.extensions["socketio"].start_background_task(

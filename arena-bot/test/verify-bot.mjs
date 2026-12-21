@@ -368,6 +368,56 @@ async function playGame(seatConfigs, dealSeed) {
   }
 }
 
+async function verifyMediumFollowAvoidsQsSelfDump() {
+  const cases = [
+    {
+      label: "2nd seat holding TS, QS after 5S lead",
+      hand: ["TS", "QS", "2C", "3C", "4C", "5C", "6C", "7C", "8C", "9C", "2D", "3D", "4D"],
+      priorPlays: ["PLAYED 3 5S"],
+      expected: "TS",
+    },
+    {
+      label: "4th seat holding JS, QS after 5S, 6S, 7S",
+      hand: ["JS", "QS", "2C", "3C", "4C", "5C", "6C", "7C", "8C", "9C", "2D", "3D", "4D"],
+      priorPlays: ["PLAYED 1 5S", "PLAYED 2 6S", "PLAYED 3 7S"],
+      expected: "JS",
+    },
+    {
+      label: "2nd seat holding QS, KS, AS after 5S lead",
+      hand: ["QS", "KS", "AS", "2C", "3C", "4C", "5C", "6C", "7C", "8C", "9C", "2D", "3D"],
+      priorPlays: ["PLAYED 3 5S"],
+      expected: "KS",
+    },
+  ];
+
+  for (const tc of cases) {
+    const bot = new WasiBotProcess(BOT_WASM, "qs-check");
+    try {
+      bot.sendBlock([
+        "INIT 0 42 std-1",
+        "HAND 1 NONE",
+        "CARDS " + tc.hand.join(" "),
+        "SCORES 0 0 0 0",
+        "TRICK 2",
+        ...tc.priorPlays,
+        // Low fuel forces the instant mediumChoosePlay fallback path.
+        "YOUR_TURN 100000 100000",
+      ]);
+      const line = await bot.readLine();
+      const chosen = line.trim().split(/\s+/)[1];
+      if (chosen !== tc.expected) {
+        throw new Error(
+          `mediumChoosePlay QS self-dump regression (${tc.label}): expected ${tc.expected}, got ${chosen}`
+        );
+      }
+      bot.sendBlock(["GAME_END"]);
+    } finally {
+      await bot.worker.terminate();
+    }
+  }
+  console.log("[OK] mediumChoosePlay avoids QS self-dump across all spade-overtake cases");
+}
+
 async function main() {
   // 1. Validate WASM module constraints
   const wasmBytes = fs.readFileSync(BOT_WASM);
@@ -388,6 +438,9 @@ async function main() {
   console.log(
     `[OK] bot.wasm validated: ${(wasmBytes.length / 1024).toFixed(1)} KiB, exports=[${exports.join(", ")}], imports=[${imports.map((i) => i.name).join(", ")}]`
   );
+
+  // 1b. Regression test: mediumChoosePlay avoids dumping QS onto own winning trick
+  await verifyMediumFollowAvoidsQsSelfDump();
 
   // 2. Run 20 full 100-point games (5 rotated 4-seat matches) against the top house bots
   const opponents = [

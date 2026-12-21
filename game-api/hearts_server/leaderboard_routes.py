@@ -118,7 +118,11 @@ def reset_month():
     if (
         not expected
         or not admin_key
-        or (not secrets.compare_digest(admin_key, expected))
+        or (
+            not secrets.compare_digest(
+                admin_key.encode("utf-8"), expected.encode("utf-8")
+            )
+        )
     ):
         return (jsonify({"error": "unauthorized"}), 403)
     month_start = _first_of_month()

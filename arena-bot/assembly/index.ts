@@ -329,10 +329,18 @@ function mediumChoosePlay(
 
   const inSuit = legal & SUIT_MASKS[leadSuit];
   if (inSuit != 0) {
-    // Following suit: duck with highest card below current winner, else dump highest
+    // Following suit: duck with highest card below current winner
     const below = inSuit & (((<u64>1) << highCardInLead) - 1);
     if (below != 0) return highestBit(below);
-    return highestBit(inSuit);
+    // Forced to overtake: never dump QS onto our own winning trick if another spade exists.
+    const safeAbove = inSuit & ~BIT_QS;
+    if (safeAbove == 0) return lowestBit(inSuit);
+    if (leadSuit == SUIT_SPADES && trickLen < 3) {
+      const underQs = safeAbove & LOW_SPADES_MASK;
+      if (underQs != 0) return highestBit(underQs);
+      return lowestBit(safeAbove);
+    }
+    return highestBit(safeAbove);
   }
 
   // Void in lead suit: dump priority QS -> highest Heart -> KS/AS -> highest rank

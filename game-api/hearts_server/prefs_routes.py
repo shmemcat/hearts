@@ -1,5 +1,6 @@
 from flask import Blueprint, request, jsonify, g
 
+from hearts_server.account_http import json_object_body
 from hearts_server.extensions import db, limiter
 from hearts_server.models import UserPreferences
 from hearts_server.jwt_utils import require_jwt
@@ -39,14 +40,16 @@ def get_preferences():
 @limiter.limit("60 per minute")
 @require_jwt
 def update_preferences():
-    data = request.get_json() or {}
+    data = json_object_body()
+    if data is None:
+        return jsonify({"error": "JSON object body required"}), 400
     prefs = _get_or_create_prefs(g.current_user.id)
 
     errors = []
     for key, valid_values in VALIDATORS.items():
         if key in data:
             value = data[key]
-            if value not in valid_values:
+            if not isinstance(value, str) or value not in valid_values:
                 errors.append(f"Invalid {key}: {value}")
             else:
                 setattr(prefs, key, value)

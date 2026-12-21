@@ -12,6 +12,7 @@ from typing import Dict, Optional
 from flask import Blueprint, request, jsonify, current_app
 from sqlalchemy import or_
 
+from hearts_server.account_http import json_object_body
 from hearts_server.extensions import db, limiter
 from hearts_server.game.card import Card
 from hearts_server.game.runner import GameRunner
@@ -115,8 +116,13 @@ def start_game():
     """Create a new game. Body optional: { "player_name": "You", "seed": <int>, "difficulty": "easy" }.
     Accepts optional JWT to tie the game to a user account.
     Returns { "game_id": "<id>" }."""
-    data = request.get_json() or {}
-    player_name = (data.get("player_name") or "You").strip() or "You"
+    data = json_object_body()
+    if data is None:
+        return jsonify({"error": "JSON object body required"}), 400
+    raw_player_name = data.get("player_name")
+    if raw_player_name is not None and not isinstance(raw_player_name, str):
+        return jsonify({"error": "Invalid player_name"}), 400
+    player_name = (raw_player_name or "You").strip() or "You"
     utc_offset_minutes = data.get("utc_offset_minutes")
     if utc_offset_minutes is not None and not _valid_utc_offset(utc_offset_minutes):
         return jsonify({"error": "Invalid local time offset"}), 400
@@ -242,7 +248,10 @@ def get_game(game_id: str):
 def saved_guest_games():
     import json
 
-    values = (request.get_json() or {}).get("memberships", [])
+    data = json_object_body()
+    if data is None:
+        return jsonify(error="Invalid saved games."), 400
+    values = data.get("memberships", [])
     if not isinstance(values, list) or len(values) > 100:
         return jsonify(error="Invalid saved games."), 400
     games = []
@@ -284,7 +293,9 @@ def submit_pass(game_id: str):
     runner = _get_runner(game_id)
     if runner is None:
         return jsonify({"error": "Game not found"}), 404
-    data = request.get_json() or {}
+    data = json_object_body()
+    if data is None:
+        return jsonify({"error": "JSON object body required"}), 400
     raw = data.get("cards")
     if not isinstance(raw, list) or len(raw) != 3:
         return jsonify({"error": "Must provide exactly 3 card codes in 'cards'"}), 400
@@ -334,7 +345,9 @@ def submit_play(game_id: str):
     runner = _get_runner(game_id)
     if runner is None:
         return jsonify({"error": "Game not found"}), 404
-    data = request.get_json() or {}
+    data = json_object_body()
+    if data is None:
+        return jsonify({"error": "JSON object body required"}), 400
     raw = data.get("card")
     if raw is None:
         return jsonify({"error": "Must provide a 'card' code"}), 400

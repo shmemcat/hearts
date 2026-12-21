@@ -132,7 +132,18 @@ def schedule_lobby_disconnect(lobby: Lobby, player_token: Optional[str], socketi
                 socketio.emit("lobby_closed", {}, room=f"lobby:{lobby.code}", namespace="/lobby")
             elif player_token:
                 if leave_lobby(lobby.code, player_token) is not None:
-                    socketio.emit("lobby_update", current.to_dict(), room=f"lobby:{lobby.code}", namespace="/lobby")
+                    if current.status == "finished":
+                        socketio.emit("lobby_closed", {}, room=f"lobby:{lobby.code}", namespace="/lobby")
+                    else:
+                        socketio.emit("lobby_update", current.to_dict(), room=f"lobby:{lobby.code}", namespace="/lobby")
+                        if current.previous_game_id:
+                            host_seat = current.player_tokens.get(current.host_token)
+                            socketio.emit(
+                                "host_changed",
+                                {"host_seat": host_seat},
+                                room=f"game:{current.previous_game_id}",
+                                namespace="/multi",
+                            )
     socketio.start_background_task(close_empty)
 
 

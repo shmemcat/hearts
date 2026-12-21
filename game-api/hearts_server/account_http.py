@@ -16,6 +16,14 @@ def body():
     return value if isinstance(value, dict) else {}
 
 
+def json_object_body():
+    """Parse an optional JSON body as a dict; return None on non-object or invalid JSON."""
+    if not request.data or not request.data.strip():
+        return {}
+    value = request.get_json(silent=True)
+    return value if isinstance(value, dict) else None
+
+
 def csrf_error():
     return (
         jsonify(

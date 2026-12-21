@@ -9,6 +9,7 @@ import { createMockGameState } from "@/test/helpers";
 import {
    ROUND_BANNER_MS,
    DEAL_HAND_MS,
+   PASS_EXIT_MS,
    CARD_DELAY_MS,
    HOLD_MS,
    COLLECT_MS,
@@ -37,7 +38,9 @@ const mocks = vi.hoisted(() => ({
    },
    sound: vi.fn(),
    connect: vi.fn(),
-   sendPlay: vi.fn(),
+   sendPlay: vi.fn(() => true),
+   sendPass: vi.fn(() => true),
+   sendRequestState: vi.fn(),
    leave: vi.fn(),
 }));
 
@@ -45,9 +48,9 @@ vi.mock("@/lib/multiplayerSocket", () => ({
    connectMulti: mocks.connect,
    disconnect: vi.fn(),
    sendPlay: mocks.sendPlay,
-   sendPass: vi.fn(),
+   sendPass: mocks.sendPass,
    sendConcede: vi.fn(),
-   sendRequestState: vi.fn(),
+   sendRequestState: mocks.sendRequestState,
    onState: (cb: typeof mocks.state) => {
       mocks.state = cb;
       return vi.fn();
@@ -133,7 +136,11 @@ vi.mock("@/components/game", async (importOriginal) => ({
       seatIndex: number;
       heartCount: number;
    }) => <div data-testid={`seat-${seatIndex}`}>{heartCount}</div>,
-   Trick: () => <div />,
+   Trick: ({ slots }: { slots?: ({ card: string } | null)[] }) => (
+      <div data-testid="trick">
+         {(slots ?? []).map((s) => s?.card ?? "_").join(",")}
+      </div>
+   ),
 }));
 
 function tick(ms: number) {
@@ -179,6 +186,11 @@ beforeEach(() => {
    vi.useFakeTimers();
    vi.clearAllMocks();
    mocks.auth = { token: null, user: null, status: "unauthenticated" };
+   mocks.sendPlay.mockReset();
+   mocks.sendPlay.mockReturnValue(true);
+   mocks.sendPass.mockReset();
+   mocks.sendPass.mockReturnValue(true);
+   mocks.sendRequestState.mockReset();
    mocks.leave.mockReset();
    mocks.leave.mockResolvedValue(undefined);
    localStorage.setItem("hearts_mp_token_first", "player-token");
@@ -584,4 +596,125 @@ it("plays queenThrown SFX when Qs appears on the multiplayer table", () => {
    act(() => mocks.play?.({ player_index: 3, card: "Qs" }));
    tick(CARD_DELAY_MS);
    expect(mocks.sound).toHaveBeenCalledWith("queenThrown");
+});
+
+it("guards pass submission while disconnected without deadlocking the UI", () => {
+   start({ phase: "passing", legal_plays: [] });
+   mocks.sendPass.mockReturnValueOnce(false);
+   fireEvent.click(screen.getByText("2c"));
+   fireEvent.click(screen.getByText("5d"));
+   fireEvent.click(screen.getByText("Js"));
+   fireEvent.click(screen.getByRole("button", { name: /submit pass/i }));
+
+   expect(screen.getByRole("alert")).toHaveTextContent(/disconnected/i);
+   const passBtn = screen.getByRole("button", { name: /submit pass/i });
+   expect(passBtn).toBeEnabled();
+
+   // Once reconnected, submitting the preserved selection works normally.
+   fireEvent.click(passBtn);
+   expect(mocks.sendPass).toHaveBeenCalledTimes(2);
+   tick(PASS_EXIT_MS);
+   expect(
+      screen.getAllByText("Waiting for other players...").length
+   ).toBeGreaterThanOrEqual(2);
+});
+
+it("recovers pass UI on socket error or disconnect and applies mid-passing state updates", () => {
+   start({ phase: "passing", legal_plays: [] });
+   fireEvent.click(screen.getByText("2c"));
+   fireEvent.click(screen.getByText("5d"));
+   fireEvent.click(screen.getByText("Js"));
+   fireEvent.click(screen.getByRole("button", { name: /submit pass/i }));
+
+   // Server rejects pass while exiting: passTransition clears and Pass UI returns.
+   act(() => mocks.error?.("Invalid pass"));
+   expect(screen.getByRole("alert")).toHaveTextContent("Invalid pass");
+   expect(mocks.sendRequestState).toHaveBeenCalled();
+   emitState({ phase: "passing", pass_submitted: false, legal_plays: [] });
+   expect(
+      screen.getByRole("button", { name: /submit pass/i })
+   ).toBeInTheDocument();
+
+   // Resubmit and let exit finish; Waiting banner appears and mid-passing updates apply.
+   fireEvent.click(screen.getByText("2c"));
+   fireEvent.click(screen.getByText("5d"));
+   fireEvent.click(screen.getByText("Js"));
+   fireEvent.click(screen.getByRole("button", { name: /submit pass/i }));
+   tick(PASS_EXIT_MS);
+
+   // Center waiting overlay renders alongside phase hint.
+   expect(screen.getAllByText("Waiting for other players...")).toHaveLength(2);
+
+   // A mid-passing state update (e.g. another player conceding) is not swallowed.
+   emitState({
+      phase: "passing",
+      pass_submitted: true,
+      legal_plays: [],
+      players: [
+         { name: "Alice (Bot)", score: 0, card_count: 13 },
+         { name: "Bob", score: 0, card_count: 13 },
+         { name: "Carol", score: 0, card_count: 13 },
+         { name: "Dave", score: 0, card_count: 13 },
+      ],
+   });
+   expect(screen.getAllByText("Waiting for other players...")).toHaveLength(2);
+
+   // Disconnect during waiting clears stale transition so reconnect pass_submitted=false works.
+   act(() => mocks.disconnected?.());
+   emitState({ phase: "passing", pass_submitted: false, legal_plays: [] });
+   expect(
+      screen.getByRole("button", { name: /submit pass/i })
+   ).toBeInTheDocument();
+});
+
+it("guards disconnected play and reverts phantom optimistic play on error or state resync", () => {
+   start({
+      my_seat: 1,
+      whose_turn: 1,
+      my_hand: ["2c", "5d"],
+      human_hand: ["2c", "5d"],
+      legal_plays: ["2c", "5d"],
+      current_trick: [],
+   });
+
+   // 1. Disconnected play leaves hand, legal plays, and table slots untouched.
+   mocks.sendPlay.mockReturnValueOnce(false);
+   fireEvent.click(screen.getByText("2c"));
+   expect(screen.getByRole("alert")).toHaveTextContent(/disconnected/i);
+   expect(screen.getByTestId("hand")).toHaveTextContent("2c5d");
+   expect(screen.getByTestId("trick")).toHaveTextContent("_,_,_,_");
+
+   // 2. Rejected optimistic play reverts hand and removes phantom card from table slots.
+   fireEvent.click(screen.getByText("2c"));
+   expect(screen.getByTestId("trick")).toHaveTextContent("2c,_,_,_");
+   act(() => mocks.error?.("Illegal play"));
+   expect(screen.getByTestId("hand")).toHaveTextContent("2c5d");
+   expect(screen.getByTestId("trick")).toHaveTextContent("_,_,_,_");
+   expect(mocks.sendRequestState).toHaveBeenCalled();
+
+   // 3. Dropped play followed by authoritative state resync clears phantom card from slots and trickPlaysRef.
+   emitState({
+      my_seat: 1,
+      whose_turn: 1,
+      my_hand: ["2c", "5d"],
+      human_hand: ["2c", "5d"],
+      legal_plays: ["2c", "5d"],
+      current_trick: [],
+   });
+   fireEvent.click(screen.getByText("5d"));
+   expect(screen.getByTestId("trick")).toHaveTextContent("5d,_,_,_");
+   act(() => mocks.disconnected?.());
+   emitState({
+      my_seat: 1,
+      whose_turn: 1,
+      my_hand: ["2c", "5d"],
+      human_hand: ["2c", "5d"],
+      legal_plays: ["2c", "5d"],
+      current_trick: [],
+   });
+   expect(screen.getByTestId("trick")).toHaveTextContent("_,_,_,_");
+
+   // Subsequent 4-card trick computes exact winner & hearts without phantom card corruption.
+   playTrick();
+   expect(screen.getByTestId("seat-2")).toHaveTextContent("15");
 });

@@ -143,12 +143,16 @@ export function sendRequestState(): void {
    if (socket?.connected) socket.emit("request_state");
 }
 
-export function sendPlay(card: string): void {
-   if (socket?.connected) socket.emit("play", { card });
+export function sendPlay(card: string): boolean {
+   if (!socket?.connected) return false;
+   socket.emit("play", { card });
+   return true;
 }
 
-export function sendPass(cards: string[]): void {
-   if (socket?.connected) socket.emit("pass", { cards });
+export function sendPass(cards: string[]): boolean {
+   if (!socket?.connected) return false;
+   socket.emit("pass", { cards });
+   return true;
 }
 
 export function sendConcede(cb?: (data: { status: string }) => void): void {

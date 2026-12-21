@@ -218,6 +218,29 @@ export function usePlayQueue({ onIdle, humanSeat = 0 }: UsePlayQueueOptions) {
       setCurrentTurn(event.player_index);
    }, []);
 
+   /** Revert an optimistic immediate play if rejected by the server. */
+   const revertImmediate = useCallback((playerIndex: number, card: string) => {
+      for (let i = trickPlaysRef.current.length - 1; i >= 0; i--) {
+         const p = trickPlaysRef.current[i];
+         if (p.player_index === playerIndex && p.card === card) {
+            trickPlaysRef.current.splice(i, 1);
+            break;
+         }
+      }
+      setDisplaySlots((prev) => {
+         if (
+            playerIndex < 0 ||
+            playerIndex >= 4 ||
+            prev[playerIndex]?.card !== card
+         ) {
+            return prev;
+         }
+         const next = [...prev];
+         next[playerIndex] = null;
+         return next;
+      });
+   }, []);
+
    /** Directly set the display slots (e.g. to restore board state on page load). */
    const setSlots = useCallback(
       (slots: CurrentTrickSlot[], plays?: PlayEvent[]) => {
@@ -262,6 +285,7 @@ export function usePlayQueue({ onIdle, humanSeat = 0 }: UsePlayQueueOptions) {
       collectTarget,
       enqueue,
       showImmediately,
+      revertImmediate,
       setSlots,
       reset,
       isActive,
