@@ -9,8 +9,9 @@ A `wasm32-wasip1` AssemblyScript port of Emily's Hearts Hard AI for [hearts-aren
   - Full played-card exclusion across completed and in-progress tricks.
   - Complete void tracking across every trick play (including 4th-card plays).
   - Passed-card pinning (still-unplayed cards passed to left/across/right stay assigned to that opponent during determinization).
-  - Zero-allocation `u64` bitmask Medium rollouts plus parallel Moon-seeking rollouts when moon potential is high.
-  - Fuel-aware world count (150 worlds normally, stepping down automatically if remaining hand fuel gets low, with an instant Medium fallback guard).
+  - Zero-allocation `u64` bitmask Medium rollouts plus parallel Moon-seeking rollouts using Common Random Numbers across candidate moves.
+  - Arena `std-1` match-win evaluation (rewards 1st-place match endings at 100+ points with unique lowest score, and applies gentle lead-relative pressure).
+  - Fuel-paced world count (up to 600 worlds normally / 350 with moon rollouts, stepping down automatically if remaining hand fuel gets low, with an instant Medium fallback guard).
 
 ## Build & Local Verification
 

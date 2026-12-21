@@ -393,12 +393,15 @@ function moonChoosePlay(
 // Preallocated simulation scratch buffers (zero GC churn)
 // ---------------------------------------------------------------------------
 
+const DET_HANDS = new StaticArray<u64>(4);
 const SIM_HANDS = new StaticArray<u64>(4);
 const SIM_ROUND_SCORES = new StaticArray<i32>(4);
 const UNKNOWN_BUF = new StaticArray<i32>(52);
 const OPP_NEED = new StaticArray<i32>(4);
 const OPP_ORDER = new StaticArray<i32>(3);
 const LEGAL_BUF = new StaticArray<i32>(13);
+const CANDIDATE_NORM_TOTAL = new StaticArray<f64>(13);
+const CANDIDATE_MOON_TOTAL = new StaticArray<f64>(13);
 const PASS_CARDS_BUF = new StaticArray<i32>(13);
 
 // ---------------------------------------------------------------------------
@@ -477,21 +480,23 @@ class HardBot {
     }
   }
 
-  recordTrickEnd(winner: i32, c0: i32, c1: i32, c2: i32, c3: i32): void {
-    let pts: i32 = 0;
-    const cards = [c0, c1, c2, c3];
-    for (let i = 0; i < 4; i++) {
-      const c = cards[i];
-      if (c >= 0 && c < 52) {
-        this.playedMask |= (<u64>1) << c;
-        if (cardSuit(c) == SUIT_HEARTS) {
-          this.heartsBroken = true;
-          pts += 1;
-        } else if (c == CARD_QS) {
-          pts += 13;
-        }
-      }
+  private applyTrickEndCard(c: i32): i32 {
+    if (c < 0 || c >= 52) return 0;
+    this.playedMask |= (<u64>1) << c;
+    if (cardSuit(c) == SUIT_HEARTS) {
+      this.heartsBroken = true;
+      return 1;
     }
+    if (c == CARD_QS) return 13;
+    return 0;
+  }
+
+  recordTrickEnd(winner: i32, c0: i32, c1: i32, c2: i32, c3: i32): void {
+    const pts =
+      this.applyTrickEndCard(c0) +
+      this.applyTrickEndCard(c1) +
+      this.applyTrickEndCard(c2) +
+      this.applyTrickEndCard(c3);
     if (winner >= 0 && winner < 4) {
       this.roundScores[winner] += pts;
     }
@@ -541,10 +546,10 @@ class HardBot {
       inTrickMask |= 1 << this.trickPlayers[i];
     }
 
-    SIM_HANDS[0] = this.myHand;
-    SIM_HANDS[1] = 0;
-    SIM_HANDS[2] = 0;
-    SIM_HANDS[3] = 0;
+    DET_HANDS[0] = this.myHand;
+    DET_HANDS[1] = 0;
+    DET_HANDS[2] = 0;
+    DET_HANDS[3] = 0;
 
     for (let j = 1; j < 4; j++) {
       OPP_NEED[j] = (inTrickMask & (1 << j)) != 0 ? mySize - 1 : mySize;
@@ -558,7 +563,7 @@ class HardBot {
       const pinned = this.passedCardsMask & unknownMask;
       const pinCnt = <i32>popcnt<u64>(pinned);
       if (pinCnt > 0 && pinCnt <= OPP_NEED[this.passedToSeat]) {
-        SIM_HANDS[this.passedToSeat] |= pinned;
+        DET_HANDS[this.passedToSeat] |= pinned;
         OPP_NEED[this.passedToSeat] -= pinCnt;
         unknownMask &= ~pinned;
       }
@@ -601,7 +606,7 @@ class HardBot {
       if (need <= 0) continue;
 
       const voidSuits = this.knownVoids[seat];
-      let hand: u64 = SIM_HANDS[seat];
+      let hand: u64 = DET_HANDS[seat];
 
       // First pass: deal only non-void cards
       for (let i = 0; i < nUnknown && need > 0; i++) {
@@ -627,12 +632,13 @@ class HardBot {
         }
       }
 
-      SIM_HANDS[seat] = hand;
+      DET_HANDS[seat] = hand;
     }
   }
 
   private simulateAfterPlay(firstCard: i32, moonMode: bool): f64 {
     for (let i = 0; i < 4; i++) {
+      SIM_HANDS[i] = DET_HANDS[i];
       SIM_ROUND_SCORES[i] = this.roundScores[i];
     }
 
@@ -728,13 +734,58 @@ class HardBot {
       }
     }
 
-    // Evaluate round scores (shoot the moon: 26 -> 0 for shooter, 26 for others)
+    // Evaluate round & match outcome (lower = better).
+    // Aligns with std-1: 26-pt moon shoot -> 0 / +26 others; match ends at >=100
+    // with a unique lowest score, and only 1st place wins.
+    let moonSeat: i32 = -1;
     for (let i = 0; i < 4; i++) {
       if (SIM_ROUND_SCORES[i] == 26) {
-        return i == 0 ? 0.0 : 26.0;
+        moonSeat = i;
+        break;
       }
     }
-    return <f64>SIM_ROUND_SCORES[0];
+
+    let myPts: i32 = 0;
+    let bestOppScore: i32 = 1000000;
+    let myNewTotal: i32 = 0;
+    let maxNewTotal: i32 = 0;
+    let minNewTotal: i32 = 1000000;
+    let minCount: i32 = 0;
+
+    for (let i = 0; i < 4; i++) {
+      const awarded =
+        moonSeat >= 0 ? (i == moonSeat ? 0 : 26) : SIM_ROUND_SCORES[i];
+      const tot = this.matchScores[i] + awarded;
+      if (i == 0) {
+        myPts = awarded;
+        myNewTotal = tot;
+      } else if (tot < bestOppScore) {
+        bestOppScore = tot;
+      }
+      if (tot > maxNewTotal) maxNewTotal = tot;
+      if (tot < minNewTotal) {
+        minNewTotal = tot;
+        minCount = 1;
+      } else if (tot == minNewTotal) {
+        minCount++;
+      }
+    }
+
+    // If the match ends this hand (someone >= 100 and unique lowest), strongly
+    // reward winning 1st place and penalize losing.
+    let cost: f64 = <f64>myPts;
+    if (maxNewTotal >= 100 && minCount == 1) {
+      if (myNewTotal == minNewTotal) {
+        cost -= 100.0;
+      } else {
+        cost += 100.0;
+      }
+    } else {
+      // Gentle lead-relative adjustment: prefer points landing on the closest
+      // threat (lowest-scoring opponent) rather than a trailing player.
+      cost += <f64>(myNewTotal - bestOppScore) * 0.12;
+    }
+    return cost;
   }
 
   choosePlay(fuelDecision: u64, fuelHand: u64): string {
@@ -758,7 +809,7 @@ class HardBot {
     let chosen: i32;
     if (nLegal == 1) {
       chosen = LEGAL_BUF[0];
-    } else if (fuelDecision < 400_000_000 || fuelHand < 300_000_000) {
+    } else if (fuelDecision < 400_000_000 || fuelHand < 400_000_000) {
       // Emergency fuel guard: instant Medium heuristic play
       let highCard: i32 = -1;
       if (this.trickLen > 0) {
@@ -777,41 +828,46 @@ class HardBot {
         this.playedMask
       );
     } else {
-      // Adaptive world count based on remaining hand fuel
-      let numWorlds: i32 = 150;
-      if (fuelHand < 1_000_000_000) numWorlds = 25;
-      else if (fuelHand < 2_500_000_000) numWorlds = 60;
-      else if (fuelHand < 5_000_000_000) numWorlds = 100;
-
+      // Adaptive world count paced strictly by fuel (no wall-clock in WASI).
+      // Common Random Numbers evaluates all legal candidates on the exact same
+      // determinized worlds, reducing variance and avoiding redundant shuffles.
       const tryMoon =
         moonScore(this.myHand, this.roundScores, 0) >= MOON_THRESHOLD;
 
-      let bestCard = LEGAL_BUF[0];
-      let bestAvg: f64 = 1e30;
+      let numWorlds: i32 = tryMoon ? 350 : 600;
+      if (fuelHand < 1_500_000_000) numWorlds = 60;
+      else if (fuelHand < 3_000_000_000) numWorlds = 150;
+      else if (fuelHand < 5_000_000_000) numWorlds = tryMoon ? 200 : 300;
 
       for (let idx = 0; idx < nLegal; idx++) {
-        const candidate = LEGAL_BUF[idx];
-        let totalScore: f64 = 0.0;
+        CANDIDATE_NORM_TOTAL[idx] = 0.0;
+        CANDIDATE_MOON_TOTAL[idx] = 0.0;
+      }
 
-        for (let w = 0; w < numWorlds; w++) {
-          this.determinize();
-          totalScore += this.simulateAfterPlay(candidate, false);
-        }
-        let avg = totalScore / <f64>numWorlds;
-
-        if (tryMoon) {
-          let totalMoon: f64 = 0.0;
-          for (let w = 0; w < numWorlds; w++) {
-            this.determinize();
-            totalMoon += this.simulateAfterPlay(candidate, true);
+      for (let w = 0; w < numWorlds; w++) {
+        this.determinize();
+        for (let idx = 0; idx < nLegal; idx++) {
+          const candidate = LEGAL_BUF[idx];
+          CANDIDATE_NORM_TOTAL[idx] += this.simulateAfterPlay(candidate, false);
+          if (tryMoon) {
+            CANDIDATE_MOON_TOTAL[idx] += this.simulateAfterPlay(candidate, true);
           }
-          const moonAvg = totalMoon / <f64>numWorlds;
+        }
+      }
+
+      let bestCard = LEGAL_BUF[0];
+      let bestAvg: f64 = 1e30;
+      const invW = 1.0 / <f64>numWorlds;
+
+      for (let idx = 0; idx < nLegal; idx++) {
+        let avg = CANDIDATE_NORM_TOTAL[idx] * invW;
+        if (tryMoon) {
+          const moonAvg = CANDIDATE_MOON_TOTAL[idx] * invW;
           if (moonAvg < avg) avg = moonAvg;
         }
-
         if (avg < bestAvg) {
           bestAvg = avg;
-          bestCard = candidate;
+          bestCard = LEGAL_BUF[idx];
         }
       }
       chosen = bestCard;
