@@ -1196,7 +1196,12 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       moonOverlayActiveRef.current = false;
       const nextState = roundEndStateRef.current ?? pendingStateRef.current;
       roundEndStateRef.current = null;
-      if (pendingStateRef.current?.round !== nextState?.round) {
+      if (
+         pendingStateRef.current === nextState ||
+         (nextState &&
+            pendingStateRef.current &&
+            pendingStateRef.current.round < nextState.round)
+      ) {
          pendingStateRef.current = null;
       }
       if (nextState) {

@@ -1130,3 +1130,127 @@ it("applies a round_just_ended deferred during roundSummary or roundBanner witho
    tick(15_000);
    expect(mocks.sound).toHaveBeenCalledWith("notification");
 });
+
+it("preserves later-round game_over state when continuing RoundSummaryOverlay across multiple completed rounds", () => {
+   localStorage.removeItem("hearts_mp_token_first");
+   localStorage.removeItem("hearts_mp_seat_first");
+   start({
+      round: 1,
+      my_seat: null,
+      whose_turn: 0,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      players: [
+         { name: "Alice", score: 0, card_count: 1 },
+         { name: "Bob", score: 0, card_count: 1 },
+         { name: "Carol", score: 0, card_count: 1 },
+         { name: "Dave", score: 0, card_count: 1 },
+      ],
+   });
+
+   // Round 1 completes -> Round 1 Complete overlay opens (roundEndStateRef = Round 2).
+   emitState({
+      round: 2,
+      round_just_ended: true,
+      phase: "passing",
+      pass_direction: "right",
+      my_seat: null,
+      whose_turn: null,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      players: [
+         { name: "Alice", score: 10, card_count: 13 },
+         { name: "Bob", score: 20, card_count: 13 },
+         { name: "Carol", score: 30, card_count: 13 },
+         { name: "Dave", score: 40, card_count: 13 },
+      ],
+   });
+   tick(BADGE_LINGER_MS);
+   expect(screen.getByText(/Round 1 Complete/i)).toBeInTheDocument();
+
+   // While Round 1 Complete is still open, Round 2 finishes (round: 3, round_just_ended: true).
+   act(() => {
+      mocks.play?.({ player_index: 2, card: "Ac" });
+      mocks.play?.({ player_index: 3, card: "Qs" });
+      mocks.play?.({ player_index: 0, card: "2h" });
+      mocks.play?.({ player_index: 1, card: "3h" });
+      mocks.trick?.();
+   });
+   emitState({
+      round: 3,
+      round_just_ended: true,
+      phase: "passing",
+      pass_direction: "across",
+      my_seat: null,
+      whose_turn: null,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      players: [
+         { name: "Alice", score: 20, card_count: 13 },
+         { name: "Bob", score: 40, card_count: 13 },
+         { name: "Carol", score: 60, card_count: 13 },
+         { name: "Dave", score: 80, card_count: 13 },
+      ],
+   });
+
+   // Still while Round 1 Complete is open, Round 3 finishes with game_over: true.
+   act(() => {
+      mocks.play?.({ player_index: 0, card: "2c" });
+      mocks.play?.({ player_index: 1, card: "4c" });
+      mocks.play?.({ player_index: 2, card: "Qh" });
+      mocks.play?.({ player_index: 3, card: "Kh" });
+      mocks.trick?.();
+   });
+   const finalState = createMockGameState({
+      round: 3,
+      round_just_ended: false,
+      game_over: true,
+      winner_index: 0,
+      phase: "playing",
+      my_seat: null,
+      whose_turn: null,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      players: [
+         { name: "Alice", score: 25, card_count: 0 },
+         { name: "Bob", score: 50, card_count: 0 },
+         { name: "Carol", score: 75, card_count: 0 },
+         { name: "Dave", score: 105, card_count: 0 },
+      ],
+   });
+   act(() => {
+      mocks.state?.(finalState);
+      mocks.gameOver?.(finalState);
+   });
+
+   expect(screen.getByText(/Round 1 Complete/i)).toBeInTheDocument();
+   expect(screen.queryByText("Alice won!")).not.toBeInTheDocument();
+
+   // Click Continue on Round 1 Complete -> Round 2 plays animate -> Round 2 Complete opens.
+   fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+   tick(ROUND_BANNER_MS);
+   tick(DEAL_HAND_MS);
+   for (let i = 0; i < 4; i++) tick(CARD_DELAY_MS);
+   tick(HOLD_MS);
+   tick(COLLECT_MS);
+   tick(BADGE_LINGER_MS);
+   tick(CLEAR_MS);
+   tick(BADGE_LINGER_MS);
+   expect(screen.getByText(/Round 2 Complete/i)).toBeInTheDocument();
+
+   // Click Continue on Round 2 Complete -> Round 3 plays animate -> GameOverBlock renders cleanly.
+   fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+   tick(ROUND_BANNER_MS);
+   tick(DEAL_HAND_MS);
+   for (let i = 0; i < 4; i++) tick(CARD_DELAY_MS);
+   tick(HOLD_MS);
+   tick(COLLECT_MS);
+   tick(BADGE_LINGER_MS);
+   tick(CLEAR_MS);
+   expect(screen.getByText("Alice won!")).toBeInTheDocument();
+   expect(screen.getByText("105")).toBeInTheDocument();
+});
