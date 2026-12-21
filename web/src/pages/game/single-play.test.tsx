@@ -1567,4 +1567,251 @@ describe("PlayGamePage – reconnect and recovery regressions", () => {
          vi.useRealTimers();
       }
    });
+
+   it("preserves round_just_ended when WS reconnect state arrives during trick-13 animation", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         const startPlayers = [
+            { name: "You", score: 0 },
+            { name: "Alice", score: 0 },
+            { name: "Bob", score: 0 },
+            { name: "Carol", score: 0 },
+         ];
+         const nextPlayers = [
+            { name: "You", score: 4 },
+            { name: "Alice", score: 0 },
+            { name: "Bob", score: 0 },
+            { name: "Carol", score: 0 },
+         ];
+         const initialState = createMockGameState({
+            round: 1,
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: ["Ah"],
+            legal_plays: ["Ah"],
+            players: startPlayers,
+            current_trick: [null, null, null, null],
+         });
+         const roundEndState = createMockGameState({
+            round: 2,
+            phase: "passing",
+            pass_direction: "right",
+            whose_turn: null,
+            human_hand: ["2c", "3c", "4c"],
+            legal_plays: [],
+            players: nextPlayers,
+            current_trick: [],
+            game_over: false,
+            round_just_ended: true,
+         });
+         const reconnectState = createMockGameState({
+            round: 2,
+            phase: "passing",
+            pass_direction: "right",
+            whose_turn: null,
+            human_hand: ["2c", "3c", "4c"],
+            legal_plays: [],
+            players: nextPlayers,
+            current_trick: [],
+            game_over: false,
+         });
+         delete (reconnectState as { round_just_ended?: boolean })
+            .round_just_ended;
+
+         mockGetGameState.mockResolvedValue({ ok: true, data: initialState });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+
+         // Play trick 13; queue is active while 3 AI plays animate.
+         fireEvent.click(screen.getByRole("button", { name: "Card A of h" }));
+         act(() => {
+            socketMocks.onPlay?.({ player_index: 0, card: "Ah" });
+            socketMocks.onPlay?.({ player_index: 1, card: "2h" });
+            socketMocks.onPlay?.({ player_index: 2, card: "3h" });
+            socketMocks.onPlay?.({ player_index: 3, card: "4h" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onState?.(roundEndState);
+         });
+
+         // Mid-animation WS reconnect sends on_connect state omitting round_just_ended.
+         await act(async () => {
+            vi.advanceTimersByTime(CARD_DELAY_MS);
+         });
+         act(() => {
+            socketMocks.onDisconnect?.();
+            socketMocks.onReconnect?.();
+            socketMocks.onState?.(reconnectState);
+         });
+
+         // Finish trick-13 animation -> RoundSummaryOverlay must still appear!
+         await act(async () => {
+            vi.advanceTimersByTime(
+               CARD_DELAY_MS * 2 +
+                  HOLD_MS +
+                  COLLECT_MS +
+                  BADGE_LINGER_MS +
+                  CLEAR_MS +
+                  100
+            );
+         });
+
+         expect(screen.getByText(/Round 1 Complete/i)).toBeInTheDocument();
+
+         // Continue advances cleanly to Round 2 with its round banner.
+         fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+         expect(screen.getAllByText("Round 2").length).toBeGreaterThanOrEqual(
+            2
+         );
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("preserves round_just_ended when WS reconnect state arrives while mid-round ShootTheMoonOverlay is open", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         const startPlayers = [
+            { name: "You", score: 0 },
+            { name: "Alice", score: 0 },
+            { name: "Bob", score: 0 },
+            { name: "Carol", score: 0 },
+         ];
+         const nextPlayers = [
+            { name: "You", score: 0 },
+            { name: "Alice", score: 26 },
+            { name: "Bob", score: 26 },
+            { name: "Carol", score: 26 },
+         ];
+         const initialState = createMockGameState({
+            round: 1,
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: ["As"],
+            legal_plays: ["As"],
+            players: startPlayers,
+            current_trick: [null, null, null, null],
+         });
+         const roundEndState = createMockGameState({
+            round: 2,
+            phase: "passing",
+            pass_direction: "right",
+            whose_turn: null,
+            human_hand: ["2c", "3c", "4c"],
+            legal_plays: [],
+            players: nextPlayers,
+            current_trick: [],
+            game_over: false,
+            round_just_ended: true,
+         });
+         const reconnectState = createMockGameState({
+            round: 2,
+            phase: "passing",
+            pass_direction: "right",
+            whose_turn: null,
+            human_hand: ["2c", "3c", "4c"],
+            legal_plays: [],
+            players: nextPlayers,
+            current_trick: [],
+            game_over: false,
+         });
+         delete (reconnectState as { round_just_ended?: boolean })
+            .round_just_ended;
+
+         mockGetGameState.mockResolvedValue({ ok: true, data: initialState });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+
+         // Player 0 hits 26 points on trick 13 -> ShootTheMoonOverlay opens and defers round_just_ended.
+         fireEvent.click(screen.getByRole("button", { name: "Card A of s" }));
+         act(() => {
+            socketMocks.onPlay?.({ player_index: 0, card: "As" });
+            socketMocks.onPlay?.({ player_index: 1, card: "Qs" });
+            socketMocks.onPlay?.({ player_index: 2, card: "2h" });
+            socketMocks.onPlay?.({ player_index: 3, card: "3h" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onPlay?.({ player_index: 0, card: "Ah" });
+            socketMocks.onPlay?.({ player_index: 1, card: "4h" });
+            socketMocks.onPlay?.({ player_index: 2, card: "5h" });
+            socketMocks.onPlay?.({ player_index: 3, card: "6h" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onPlay?.({ player_index: 0, card: "Kh" });
+            socketMocks.onPlay?.({ player_index: 1, card: "7h" });
+            socketMocks.onPlay?.({ player_index: 2, card: "8h" });
+            socketMocks.onPlay?.({ player_index: 3, card: "9h" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onPlay?.({ player_index: 0, card: "Qh" });
+            socketMocks.onPlay?.({ player_index: 1, card: "Th" });
+            socketMocks.onPlay?.({ player_index: 2, card: "Jh" });
+            socketMocks.onPlay?.({ player_index: 3, card: "3c" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onState?.(roundEndState);
+         });
+
+         for (const queuedPlays of [3, 4, 4, 4]) {
+            await act(async () => {
+               vi.advanceTimersByTime(CARD_DELAY_MS * queuedPlays + HOLD_MS);
+            });
+            await act(async () => {
+               vi.advanceTimersByTime(COLLECT_MS + BADGE_LINGER_MS + CLEAR_MS);
+            });
+         }
+
+         expect(screen.getByText("Shot the Moon!")).toBeInTheDocument();
+         expect(
+            screen.queryByText(/Round 1 Complete/i)
+         ).not.toBeInTheDocument();
+
+         // WS reconnects while ShootTheMoonOverlay is open (!isActive()) with state omitting round_just_ended.
+         act(() => {
+            socketMocks.onDisconnect?.();
+            socketMocks.onReconnect?.();
+            socketMocks.onState?.(reconnectState);
+         });
+
+         // ShootTheMoonOverlay remains open and RoundSummaryOverlay is still deferred.
+         expect(screen.getByText("Shot the Moon!")).toBeInTheDocument();
+         expect(
+            screen.queryByText(/Round 1 Complete/i)
+         ).not.toBeInTheDocument();
+
+         // Click Continue on ShootTheMoonOverlay -> RoundSummaryOverlay must appear (not skipped!).
+         fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+         expect(screen.queryByText("Shot the Moon!")).not.toBeInTheDocument();
+         expect(screen.getByText(/Round 1 Complete/i)).toBeInTheDocument();
+
+         // Click Continue on RoundSummaryOverlay -> advances to Round 2 with uncorrupted scores (26, not 52).
+         fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS + DEAL_HAND_MS);
+         });
+         expect(screen.queryByText("52")).not.toBeInTheDocument();
+         expect(screen.getAllByText("26").length).toBeGreaterThanOrEqual(3);
+      } finally {
+         vi.useRealTimers();
+      }
+   });
 });

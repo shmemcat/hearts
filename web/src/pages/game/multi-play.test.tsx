@@ -932,3 +932,201 @@ it("recovers a lost trick-13 optimistic play via watchdog when my_hand becomes e
    tick(20_000);
    expect(mocks.sendRequestState).not.toHaveBeenCalled();
 });
+
+it("flushes buffered trick-13 events and round_just_ended after roundBanner/dealingHand clears without deadlocking", () => {
+   render(
+      <HelmetProvider>
+         <MemoryRouter initialEntries={["/game/multi-play?game_id=first"]}>
+            <MultiPlayPage />
+         </MemoryRouter>
+      </HelmetProvider>
+   );
+
+   // Initial reload on Round 3 Trick 13 right after seat 1 played Ah (roundBanner active).
+   emitState({
+      round: 3,
+      phase: "playing",
+      pass_direction: "across",
+      my_seat: 1,
+      whose_turn: 2,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      current_trick: [{ player_index: 1, card: "Ah" }],
+      players: [
+         { name: "Alice", score: 10, card_count: 1 },
+         { name: "Bob", score: 20, card_count: 0 },
+         { name: "Carol", score: 30, card_count: 1 },
+         { name: "Dave", score: 40, card_count: 1 },
+      ],
+   });
+
+   // While roundBanner is still active, Trick 13 finishes and Round 4 (no-pass) starts + bot 0 leads 2c.
+   act(() => {
+      mocks.play?.({ player_index: 2, card: "2h" });
+      mocks.play?.({ player_index: 3, card: "3h" });
+      mocks.play?.({ player_index: 0, card: "4h" });
+      mocks.trick?.();
+   });
+   emitState({
+      round: 4,
+      round_just_ended: true,
+      phase: "playing",
+      pass_direction: "none",
+      my_seat: 1,
+      whose_turn: 0,
+      my_hand: ["5c", "6d"],
+      human_hand: ["5c", "6d"],
+      legal_plays: [],
+      current_trick: [],
+      players: [
+         { name: "Alice", score: 10, card_count: 13 },
+         { name: "Bob", score: 24, card_count: 13 },
+         { name: "Carol", score: 30, card_count: 13 },
+         { name: "Dave", score: 40, card_count: 13 },
+      ],
+   });
+   act(() => {
+      mocks.play?.({ player_index: 0, card: "2c" });
+   });
+   emitState({
+      round: 4,
+      phase: "playing",
+      pass_direction: "none",
+      my_seat: 1,
+      whose_turn: 1,
+      my_hand: ["5c", "6d"],
+      human_hand: ["5c", "6d"],
+      legal_plays: ["5c"],
+      current_trick: [{ player_index: 0, card: "2c" }],
+      players: [
+         { name: "Alice", score: 10, card_count: 12 },
+         { name: "Bob", score: 24, card_count: 13 },
+         { name: "Carol", score: 30, card_count: 13 },
+         { name: "Dave", score: 40, card_count: 13 },
+      ],
+   });
+
+   // Clear Round 3's roundBanner + dealingHand: Trick 13 buffered plays must flush (not deadlock),
+   // while Round 4's 2c stays buffered until after Round 3's summary.
+   tick(ROUND_BANNER_MS);
+   tick(DEAL_HAND_MS);
+   for (let i = 0; i < 3; i++) tick(CARD_DELAY_MS);
+   expect(screen.getByTestId("trick")).toHaveTextContent("Ah,2h,3h,4h");
+   tick(HOLD_MS);
+   tick(COLLECT_MS);
+   tick(BADGE_LINGER_MS);
+   tick(CLEAR_MS);
+   tick(BADGE_LINGER_MS);
+
+   // Round 3 summary appears cleanly (Round 4's 2c did not bleed onto Round 3).
+   expect(screen.getByText(/Round 3 Complete/i)).toBeInTheDocument();
+
+   // Continue into Round 4 (no-pass): banner + no-pass hold clear, then Round 4's 2c animates.
+   fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+   tick(ROUND_BANNER_MS);
+   tick(NO_PASS_HOLD_MS);
+   expect(screen.getByTestId("trick")).toHaveTextContent("_,_,_,_");
+   tick(CARD_DELAY_MS);
+   expect(screen.getByTestId("trick")).toHaveTextContent("_,_,_,2c");
+
+   // Player can act normally and watchdog is NOT permanently disabled.
+   expect(screen.getByText("5c")).toHaveAttribute("data-legal", "true");
+   fireEvent.click(screen.getByText("5c"));
+   expect(mocks.sendPlay).toHaveBeenCalledExactlyOnceWith("5c");
+
+   mocks.sendRequestState.mockClear();
+   tick(15_000);
+   expect(mocks.sendRequestState).toHaveBeenCalled();
+});
+
+it("applies a round_just_ended deferred during roundSummary or roundBanner without orphaning it", () => {
+   render(
+      <HelmetProvider>
+         <MemoryRouter initialEntries={["/game/multi-play?game_id=first"]}>
+            <MultiPlayPage />
+         </MemoryRouter>
+      </HelmetProvider>
+   );
+
+   // Case 1: round_just_ended arrives during initial roundBanner with empty eventBuffer.
+   emitState({
+      round: 1,
+      phase: "playing",
+      my_seat: 1,
+      whose_turn: 2,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      current_trick: [
+         { player_index: 1, card: "Ah" },
+         { player_index: 2, card: "2h" },
+         { player_index: 3, card: "3h" },
+         { player_index: 0, card: "4h" },
+      ],
+   });
+   emitState({
+      round: 2,
+      round_just_ended: true,
+      phase: "playing",
+      pass_direction: "left",
+      my_seat: 1,
+      whose_turn: 0,
+      my_hand: ["2c", "5d", "Js"],
+      human_hand: ["2c", "5d", "Js"],
+      legal_plays: [],
+      current_trick: [],
+   });
+
+   tick(ROUND_BANNER_MS);
+   tick(DEAL_HAND_MS);
+   tick(BADGE_LINGER_MS);
+   expect(screen.getByText(/Round 1 Complete/i)).toBeInTheDocument();
+
+   // Case 2: while Round 1 summary is still open, Round 2 plays finish and round_just_ended arrives.
+   act(() => {
+      mocks.play?.({ player_index: 2, card: "Ac" });
+      mocks.play?.({ player_index: 3, card: "Qs" });
+      mocks.play?.({ player_index: 0, card: "2h" });
+      mocks.play?.({ player_index: 1, card: "3h" });
+      mocks.trick?.();
+   });
+   emitState({
+      round: 3,
+      round_just_ended: true,
+      phase: "passing",
+      pass_direction: "right",
+      my_seat: 1,
+      whose_turn: null,
+      my_hand: ["2c", "5d", "Js"],
+      human_hand: ["2c", "5d", "Js"],
+      legal_plays: [],
+      current_trick: [],
+   });
+
+   // Round 1 summary stays visible until dismissed.
+   expect(screen.getByText(/Round 1 Complete/i)).toBeInTheDocument();
+
+   // Dismiss Round 1 summary -> Round 2 banner/deal finish -> buffered Round 2 trick animates -> Round 2 summary shows.
+   fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+   tick(ROUND_BANNER_MS);
+   tick(DEAL_HAND_MS);
+   for (let i = 0; i < 4; i++) tick(CARD_DELAY_MS);
+   tick(HOLD_MS);
+   tick(COLLECT_MS);
+   tick(BADGE_LINGER_MS);
+   tick(CLEAR_MS);
+   tick(BADGE_LINGER_MS);
+   expect(screen.getByText(/Round 2 Complete/i)).toBeInTheDocument();
+
+   // Dismiss Round 2 summary -> Round 3 passing phase is completely unblocked.
+   fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+   tick(ROUND_BANNER_MS);
+   tick(DEAL_HAND_MS);
+   expect(
+      screen.getByRole("button", { name: /submit pass/i })
+   ).toBeInTheDocument();
+   mocks.sound.mockClear();
+   tick(15_000);
+   expect(mocks.sound).toHaveBeenCalledWith("notification");
+});

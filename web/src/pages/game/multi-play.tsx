@@ -219,6 +219,16 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
    const terminatedRef = useRef(terminated);
    terminatedRef.current = terminated;
    const pendingRoundEndRef = useRef<GameState | null>(null);
+   const visualHoldRef = useRef(false);
+   visualHoldRef.current = !!(
+      roundBanner ||
+      dealingHand ||
+      noPassHold ||
+      passTransition ||
+      roundSummary ||
+      roundEndHold ||
+      shootTheMoon
+   );
    const animationHoldRef = useRef(false);
    animationHoldRef.current = !!(
       roundBanner ||
@@ -226,6 +236,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       noPassHold ||
       roundSummary ||
       roundEndHold ||
+      shootTheMoon ||
       pendingRoundEndRef.current
    );
    const passTransitionRef = useRef(passTransition);
@@ -237,6 +248,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       card: string;
    } | null>(null);
    const eventBufferRef = useRef<QueueItem[]>([]);
+   const preRoundEndBufferRef = useRef<QueueItem[]>([]);
 
    const clearPassTimers = useCallback(() => {
       for (const t of passTimersRef.current) {
@@ -300,6 +312,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          // Hold briefly so the last trick's heart-delta badge is visible
          // before the round summary modal covers the table.
          setRoundEndHold(true);
+         visualHoldRef.current = true;
          animationHoldRef.current = true;
 
          setTimeout(() => {
@@ -445,7 +458,8 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       } else if (
          pending.phase === "playing" &&
          Array.isArray(pending.current_trick) &&
-         eventBufferRef.current.length === 0
+         eventBufferRef.current.length === 0 &&
+         preRoundEndBufferRef.current.length === 0
       ) {
          const { slots, plays } = buildTrickSlots(pending.current_trick);
          setSlotsRef.current(slots, plays);
@@ -533,13 +547,29 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
                setSlots(slots, plays);
             }
             setRoundBanner({ round: data.round });
+            visualHoldRef.current = true;
             animationHoldRef.current = true;
             return;
          }
          if (data.round_just_ended) {
+            const existingRoundEnd = pendingRoundEndRef.current;
+            if (!existingRoundEnd) {
+               if (eventBufferRef.current.length > 0) {
+                  preRoundEndBufferRef.current.push(...eventBufferRef.current);
+                  eventBufferRef.current = [];
+               }
+            } else if (data.round > existingRoundEnd.round) {
+               preRoundEndBufferRef.current = eventBufferRef.current;
+               eventBufferRef.current = [];
+            }
             pendingRoundEndRef.current = data;
             animationHoldRef.current = true;
-            if (!isActive() && eventBufferRef.current.length === 0) {
+            if (
+               !isActive() &&
+               !visualHoldRef.current &&
+               !passTransitionRef.current &&
+               preRoundEndBufferRef.current.length === 0
+            ) {
                applyPendingRef.current();
             }
          } else {
@@ -558,7 +588,8 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
             if (
                !isActive() &&
                !animationHoldRef.current &&
-               eventBufferRef.current.length === 0
+               eventBufferRef.current.length === 0 &&
+               preRoundEndBufferRef.current.length === 0
             ) {
                applyPendingRef.current();
             }
@@ -644,7 +675,8 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          if (
             !isActive() &&
             !animationHoldRef.current &&
-            eventBufferRef.current.length === 0
+            eventBufferRef.current.length === 0 &&
+            preRoundEndBufferRef.current.length === 0
          ) {
             applyPendingRef.current();
          }
@@ -799,9 +831,24 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          passTransition ||
          roundSummary ||
          roundEndHold ||
-         pendingRoundEndRef.current
+         shootTheMoon
       )
          return;
+
+      if (pendingRoundEndRef.current) {
+         const preRoundEnd = preRoundEndBufferRef.current;
+         if (preRoundEnd.length > 0) {
+            preRoundEndBufferRef.current = [];
+            for (const item of preRoundEnd) {
+               enqueue(item);
+            }
+         }
+         if (!isActive()) {
+            applyPendingRef.current();
+         }
+         return;
+      }
+
       const buffered = eventBufferRef.current;
       if (buffered.length > 0) {
          eventBufferRef.current = [];
@@ -819,6 +866,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       passTransition,
       roundSummary,
       roundEndHold,
+      shootTheMoon,
       enqueue,
       isActive,
    ]);
@@ -836,6 +884,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
             !passedCardsRef.current &&
             !pendingRoundEndRef.current &&
             eventBufferRef.current.length === 0 &&
+            preRoundEndBufferRef.current.length === 0 &&
             !isActive()
          ) {
             applyPendingRef.current();
@@ -1160,6 +1209,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       const nextRound =
          nextState?.round ?? (state?.round ? state.round + 1 : 1);
       setRoundBanner({ round: nextRound });
+      visualHoldRef.current = true;
       animationHoldRef.current = true;
       setHeartsPerPlayer([0, 0, 0, 0]);
       setRoundFinished(false);
@@ -1256,7 +1306,13 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          }
 
          // Our turn → clear any premove and play normally
-         if (busy || isActive() || eventBufferRef.current.length > 0) return;
+         if (
+            busy ||
+            isActive() ||
+            eventBufferRef.current.length > 0 ||
+            preRoundEndBufferRef.current.length > 0
+         )
+            return;
          setPremoveCard(null);
          if (playInFlightRef.current) return;
          if (!state.legal_plays.includes(code)) return;
@@ -1327,7 +1383,8 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          noPassHold ||
          busy ||
          isActive() ||
-         eventBufferRef.current.length > 0
+         eventBufferRef.current.length > 0 ||
+         preRoundEndBufferRef.current.length > 0
       )
          return;
 

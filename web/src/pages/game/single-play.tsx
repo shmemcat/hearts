@@ -400,19 +400,25 @@ export default function PlayGamePage() {
          if (restAdvanceInFlightRef.current || restPlayInFlightRef.current) {
             return;
          }
+         const existing = pendingStateRef.current;
+         const merged =
+            existing?.round_just_ended &&
+            data.round === existing.round &&
+            !data.round_just_ended
+               ? { ...data, round_just_ended: true }
+               : data;
          if (passTransitionRef.current) {
-            const existing = pendingStateRef.current;
             const isStalePrePass =
                existing != null &&
-               existing.round === data.round &&
+               existing.round === merged.round &&
                existing.phase === "playing" &&
-               data.phase === "passing";
+               merged.phase === "passing";
             if (!isStalePrePass) {
-               pendingStateRef.current = data;
+               pendingStateRef.current = merged;
             }
             return;
          }
-         pendingStateRef.current = data;
+         pendingStateRef.current = merged;
          if (!isActive()) {
             applyPendingRef.current();
          }
