@@ -1,16 +1,17 @@
 # Hearts Arena Bot (WASI WebAssembly)
 
-A `wasm32-wasip1` AssemblyScript port of Emily's Hearts Hard AI for [hearts-arena.snowfrog.dev](https://hearts-arena.snowfrog.dev/) (`std-1` ruleset).
+A `wasm32-wasip1` AssemblyScript port of Emily's Hearts Hard AI for [hearts-arena.snowfrog.dev](https://hearts-arena.snowfrog.dev/) (Standard, Omnibus `jack_of_diamonds=-10`, Moon −26 `moon=self`, and `end=50`/`end=100` rule variants).
 
 ## Strategy
 
-- **Pass:** Evaluates all `C(13, 3) = 286` three-card pass combinations using `_hand_danger` (Queen/King/Ace of Spades danger, high hearts, void creation, and short-suit bonuses).
+- **INIT rule parsing:** Parses `key=value` rules after the seed (ignoring `std-1` and any unknown future keys with a stderr log, never exiting on unknown rules) for both transitional and full-dictionary `INIT` formats.
+- **Pass:** Evaluates all `C(13, 3) = 286` three-card pass combinations using `_hand_danger` (Queen/King/Ace of Spades danger, high hearts, void creation, short-suit bonuses, and Omnibus `J♦`/high-diamond preservation when `jack_of_diamonds=-10`).
 - **Play:** Determinized Information-Set Monte Carlo (PIMC) with:
   - Full played-card exclusion across completed and in-progress tricks.
   - Complete void tracking across every trick play (including 4th-card plays).
   - Passed-card pinning (still-unplayed cards passed to left/across/right stay assigned to that opponent during determinization).
-  - Zero-allocation `u64` bitmask Medium rollouts plus parallel Moon-seeking rollouts using Common Random Numbers across candidate moves.
-  - Arena `std-1` match-win evaluation (rewards 1st-place match endings at 100+ points with unique lowest score, and applies gentle lead-relative pressure).
+  - Zero-allocation `u64` bitmask Medium rollouts (Omnibus `J♦`-aware when `jack_of_diamonds=-10`) plus parallel Moon-seeking rollouts using Common Random Numbers across candidate moves.
+  - Arena match-win evaluation (supports `moon=others`/`moon=self`, `jack_of_diamonds=0`/`-10`, and `end=100`/`50` with unique-lowest-score 1st-place win check).
   - Fuel-paced world count (up to 600 worlds normally / 350 with moon rollouts, stepping down automatically if remaining hand fuel gets low, with an instant Medium fallback guard).
 
 ## Build & Local Verification

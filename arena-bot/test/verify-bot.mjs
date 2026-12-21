@@ -195,26 +195,39 @@ function relativeScores(scores, viewerSeat) {
   return [0, 1, 2, 3].map((r) => scores[(viewerSeat + r) % 4]);
 }
 
-async function playGame(seatConfigs, dealSeed) {
+async function playGame(seatConfigs, dealSeed, rules = {}) {
+  const {
+    initWords = ["std-1"],
+    jackOfDiamonds = 0,
+    moonSelf = false,
+    endScore = 100,
+    passRule = "left_right_across_hold",
+  } = rules;
   const rng = new Prng(dealSeed);
   const bots = seatConfigs.map((c) => new WasiBotProcess(c.wasm, c.name));
   const pending = [[], [], [], []];
   const scores = [0, 0, 0, 0];
-  const passDirs = ["left", "right", "across", "hold"];
+  const passDirs =
+    passRule === "none"
+      ? ["hold"]
+      : passRule === "left_right_across"
+        ? ["left", "right", "across"]
+        : ["left", "right", "across", "hold"];
   let botDecisionMs = 0;
   let botDecisions = 0;
   let maxDecisionMs = 0;
   let handsPlayed = 0;
+  let targetStderr = "";
 
   try {
     for (let s = 0; s < 4; s++) {
       const seatSeed = (BigInt(dealSeed) ^ (BigInt(s + 1) * 0x9e3779b97f4a7c15n)) & 0xffffffffffffffffn;
-      pending[s].push(`INIT 0 ${seatSeed.toString()} std-1`);
+      pending[s].push(`INIT 0 ${seatSeed.toString()} ${initWords.join(" ")}`);
     }
 
     for (let handNo = 1; ; handNo++) {
       handsPlayed = handNo;
-      const dir = passDirs[(handNo - 1) % 4];
+      const dir = passDirs[(handNo - 1) % passDirs.length];
       const hands = dealHands(rng);
 
       for (let s = 0; s < 4; s++) {
@@ -263,6 +276,7 @@ async function playGame(seatConfigs, dealSeed) {
       // Play 13 tricks
       let heartsBroken = false;
       const roundPts = [0, 0, 0, 0];
+      let jdWinner = -1;
       let leader = hands.findIndex((h) => h.includes("2C"));
 
       for (let trickNo = 1; trickNo <= 13; trickNo++) {
@@ -308,13 +322,16 @@ async function playGame(seatConfigs, dealSeed) {
         const leadSuit = suitOf(trick[0].card);
         let winEntry = trick[0];
         let pts = 0;
+        let hasJD = false;
         for (const entry of trick) {
           pts += cardPoints(entry.card);
+          if (entry.card === "JD") hasJD = true;
           if (suitOf(entry.card) === leadSuit && rankVal(entry.card) > rankVal(winEntry.card)) {
             winEntry = entry;
           }
         }
         roundPts[winEntry.seat] += pts;
+        if (hasJD) jdWinner = winEntry.seat;
         leader = winEntry.seat;
         const playOrderCards = trick.map((t) => t.card).join(" ");
         for (let s = 0; s < 4; s++) {
@@ -322,19 +339,24 @@ async function playGame(seatConfigs, dealSeed) {
         }
       }
 
-      // Apply round scoring (shoot the moon)
+      // Apply round scoring (shoot the moon + optional J♦ = -10)
       const moonSeat = roundPts.findIndex((p) => p === 26);
       const handAwarded =
         moonSeat >= 0
-          ? [0, 1, 2, 3].map((s) => (s === moonSeat ? 0 : 26))
+          ? [0, 1, 2, 3].map((s) =>
+              moonSelf ? (s === moonSeat ? -26 : 0) : s === moonSeat ? 0 : 26
+            )
           : [...roundPts];
+      if (jackOfDiamonds !== 0 && jdWinner >= 0) {
+        handAwarded[jdWinner] += jackOfDiamonds;
+      }
       for (let s = 0; s < 4; s++) scores[s] += handAwarded[s];
       for (let s = 0; s < 4; s++) {
         pending[s].push(`HAND_END ${relativeScores(handAwarded, s).join(" ")}`);
       }
 
-      // Match end check: >= 100 and unique lowest score
-      if (scores.some((sc) => sc >= 100)) {
+      // Match end check: >= endScore and unique lowest score
+      if (scores.some((sc) => sc >= endScore)) {
         const minScore = Math.min(...scores);
         const winners = scores
           .map((sc, i) => (sc === minScore ? i : -1))
@@ -346,7 +368,8 @@ async function playGame(seatConfigs, dealSeed) {
             pending[s] = [];
           }
           for (let s = 0; s < 4; s++) {
-            await bots[s].close();
+            const exited = await bots[s].close();
+            if (seatConfigs[s].isTarget) targetStderr = exited.stderr;
           }
           return {
             winnerSeat: winners[0],
@@ -354,6 +377,7 @@ async function playGame(seatConfigs, dealSeed) {
             handsPlayed,
             avgDecisionMs: botDecisionMs / Math.max(1, botDecisions),
             maxDecisionMs,
+            targetStderr,
           };
         }
       }
@@ -486,6 +510,83 @@ async function main() {
     `  Timing (emily-hard-ai): avg ${(totalAvgMs / totalGames).toFixed(2)} ms/decision, max ${globalMaxMs.toFixed(2)} ms/decision`
   );
   console.log("  Forfeits / illegal moves / crashes: 0");
+
+  // 3. Verify all upcoming INIT formats & rule variants (Jan 4 transitional + Feb 1 full-dictionary + unknown key)
+  const variantSuites = [
+    {
+      label: "Jan 4 Omnibus (J♦=-10, end=100)",
+      rules: {
+        initWords: ["std-1", "jack_of_diamonds=-10"],
+        jackOfDiamonds: -10,
+        endScore: 100,
+      },
+      expectStderr: "",
+    },
+    {
+      label: "Jan 4 Moon -26 + end=50",
+      rules: {
+        initWords: ["std-1", "moon=self", "end=50"],
+        moonSelf: true,
+        endScore: 50,
+      },
+      expectStderr: "",
+    },
+    {
+      label: "Feb 1 full-dictionary Standard (no std-1)",
+      rules: {
+        initWords: [
+          "pass=left_right_across_hold",
+          "jack_of_diamonds=0",
+          "moon=others",
+          "end=100",
+        ],
+        endScore: 100,
+      },
+      expectStderr: "",
+    },
+    {
+      label: "Feb 1 full-dictionary Omnibus + end=50",
+      rules: {
+        initWords: [
+          "pass=left_right_across_hold",
+          "jack_of_diamonds=-10",
+          "moon=others",
+          "end=50",
+        ],
+        jackOfDiamonds: -10,
+        endScore: 50,
+      },
+      expectStderr: "",
+    },
+    {
+      label: "Unknown future key + pass=none (log & play on)",
+      rules: {
+        initWords: ["pass=none", "future_rule=42", "moon=self", "end=50"],
+        passRule: "none",
+        moonSelf: true,
+        endScore: 50,
+      },
+      expectStderr: "ignoring future_rule=42",
+    },
+  ];
+
+  console.log("\n=== Rule Variant & INIT Compatibility Checks ===");
+  for (let i = 0; i < variantSuites.length; i++) {
+    const suite = variantSuites[i];
+    const lineup = [target, ...opponents];
+    const res = await playGame(lineup, 0x9000n + BigInt(i * 1337), suite.rules);
+    if (suite.expectStderr === "" && res.targetStderr !== "") {
+      throw new Error(`${suite.label}: unexpected stderr: ${res.targetStderr}`);
+    }
+    if (suite.expectStderr !== "" && !res.targetStderr.includes(suite.expectStderr)) {
+      throw new Error(
+        `${suite.label}: expected stderr containing ${JSON.stringify(suite.expectStderr)}, got ${JSON.stringify(res.targetStderr)}`
+      );
+    }
+    console.log(
+      `  [OK] ${suite.label}: winner=${lineup[res.winnerSeat].name} scores=${JSON.stringify(res.scores)} hands=${res.handsPlayed}`
+    );
+  }
 }
 
 main().catch((err) => {
