@@ -326,6 +326,17 @@ def register_lobby_socket(socketio, app):
         if player_token is None:
             return
 
+        lobby = get_lobby(code)
+        if lobby is not None and lobby.status != "waiting":
+            if lobby.status == "playing":
+                emit(
+                    "error",
+                    {"message": "Game has already started"},
+                    namespace="/lobby",
+                )
+                return {"ok": False, "error": "Game has already started"}
+            return
+
         freed = leave_lobby(code, player_token)
         if freed is None:
             return

@@ -894,3 +894,41 @@ it("defers pending state on no-pass round banner expiry until buffered bot lead 
    fireEvent.click(screen.getByText("Qh"));
    expect(mocks.sendPlay).toHaveBeenCalledExactlyOnceWith("Qh");
 });
+
+it("recovers a lost trick-13 optimistic play via watchdog when my_hand becomes empty, without polling during round summary", () => {
+   start({
+      my_seat: 1,
+      whose_turn: 1,
+      my_hand: ["Ah"],
+      human_hand: ["Ah"],
+      legal_plays: ["Ah"],
+      current_trick: [
+         { player_index: 2, card: "2h" },
+         { player_index: 3, card: "3h" },
+         { player_index: 0, card: "4h" },
+      ],
+   });
+
+   // Optimistically play the final card of the round -> my_hand becomes [] and legal_plays becomes [].
+   fireEvent.click(screen.getByText("Ah"));
+   expect(mocks.sendPlay).toHaveBeenCalledExactlyOnceWith("Ah");
+   mocks.sendRequestState.mockClear();
+
+   // Server response is lost without disconnect -> watchdog MUST request state after stall threshold.
+   tick(15_000);
+   expect(mocks.sendRequestState).toHaveBeenCalledTimes(1);
+
+   // Once round summary is open at end of round, watchdog must NOT issue spurious polls.
+   emitState({
+      round: 2,
+      round_just_ended: true,
+      phase: "passing",
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+   });
+   tick(BADGE_LINGER_MS);
+   mocks.sendRequestState.mockClear();
+   tick(20_000);
+   expect(mocks.sendRequestState).not.toHaveBeenCalled();
+});

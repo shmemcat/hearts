@@ -389,8 +389,7 @@ export default function LobbyPage() {
    )}`;
    const isVisitor = myToken == null;
    const isFull =
-      lobby != null &&
-      lobby.seats.every((s) => s.status === "human" || s.status === "ai");
+      lobby != null && lobby.seats.every((s) => s.status === "human");
    const aiCount =
       lobby?.seats.filter((s) => s.status === "ai" || s.status === "empty")
          .length ?? 0;
@@ -413,7 +412,9 @@ export default function LobbyPage() {
    const renderSeat = (seat: LobbySeat) => {
       const seatIsHost = seat.status === "human" && seat.host === true;
       const canSelect =
-         seat.status === "empty" && isVisitor && lobby?.status === "waiting";
+         (seat.status === "empty" || seat.status === "ai") &&
+         isVisitor &&
+         lobby?.status === "waiting";
       return (
          <div
             key={seat.index}

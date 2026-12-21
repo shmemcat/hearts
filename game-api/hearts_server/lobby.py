@@ -180,7 +180,7 @@ def join_lobby(
 def leave_lobby(code: str, player_token: str) -> Optional[int]:
     """Remove a player from the lobby. Returns the freed seat index, or None."""
     lobby = get_lobby(code)
-    if lobby is None:
+    if lobby is None or lobby.status != "waiting":
         return None
     seat_idx = lobby.player_tokens.get(player_token)
     if seat_idx is None:
@@ -240,12 +240,17 @@ def start_game(code: str, difficulty: str) -> str:
     if lobby.status != "waiting":
         raise ValueError("Game has already started")
 
+    existing_bot_names = {
+        seat.name for seat in lobby.seats if seat is not None and seat.is_ai
+    }
     bot_num = 1
     for i in range(4):
         if lobby.seats[i] is None:
-            lobby.seats[i] = Seat(name=f"Bot {bot_num}", is_ai=True, icon="robot")
-            bot_num += 1
-        elif lobby.seats[i].is_ai:
+            while f"Bot {bot_num}" in existing_bot_names:
+                bot_num += 1
+            bot_name = f"Bot {bot_num}"
+            lobby.seats[i] = Seat(name=bot_name, is_ai=True, icon="robot")
+            existing_bot_names.add(bot_name)
             bot_num += 1
 
     game_id = uuid.uuid4().hex

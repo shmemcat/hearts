@@ -377,3 +377,52 @@ it("disables seat selection buttons while a join request is in flight and re-ena
    expect(mocks.join).toHaveBeenCalledTimes(2);
    expect(mocks.join).toHaveBeenLastCalledWith("Alice", undefined, 2);
 });
+
+it("allows visitors to replace bot seats in a Play Again waiting lobby", async () => {
+   localStorage.removeItem(tokenKey);
+   const playAgainLobby: LobbyState = {
+      code: "ABC123",
+      status: "waiting",
+      game_id: null,
+      seats: [
+         { index: 0, status: "human", name: "Host", host: true },
+         { index: 1, status: "human", name: "Bob", host: false },
+         { index: 2, status: "ai", name: "Bot 1", icon: "robot" },
+         { index: 3, status: "ai", name: "Bot 2", icon: "robot" },
+      ],
+   };
+   mocks.getLobbyState.mockResolvedValue({ ok: true, data: playAgainLobby });
+   renderLobby();
+
+   const nameInput = await screen.findByPlaceholderText("Your name");
+   expect(screen.queryByText("Lobby is full")).not.toBeInTheDocument();
+   const buttons = screen.getAllByRole("button", { name: /Select\s*Seat/ });
+   expect(buttons).toHaveLength(2);
+
+   fireEvent.change(nameInput, { target: { value: "Carol" } });
+   fireEvent.click(buttons[0]);
+   expect(mocks.join).toHaveBeenCalledWith("Carol", undefined, 2);
+});
+
+it("shows Lobby is full only when all four seats are human", async () => {
+   localStorage.removeItem(tokenKey);
+   const fullHumanLobby: LobbyState = {
+      code: "ABC123",
+      status: "waiting",
+      game_id: null,
+      seats: [
+         { index: 0, status: "human", name: "Host", host: true },
+         { index: 1, status: "human", name: "Bob", host: false },
+         { index: 2, status: "human", name: "Carol", host: false },
+         { index: 3, status: "human", name: "Dave", host: false },
+      ],
+   };
+   mocks.getLobbyState.mockResolvedValue({ ok: true, data: fullHumanLobby });
+   renderLobby();
+
+   expect(await screen.findByText("Lobby is full")).toBeInTheDocument();
+   expect(screen.queryByPlaceholderText("Your name")).not.toBeInTheDocument();
+   expect(
+      screen.queryByRole("button", { name: /Select\s*Seat/ })
+   ).not.toBeInTheDocument();
+});

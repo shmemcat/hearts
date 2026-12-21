@@ -471,3 +471,41 @@ def test_socket_auto_assign_fills_empty_seat_zero_when_seats_1_to_3_full(lobby_s
     assert acks[0]["seat_index"] == 0
     assert lobby.seats[0] is not None
     assert lobby.seats[0].name == "D"
+
+
+def test_leave_while_playing_emits_error_and_preserves_lobby_state(
+    lobby_sockets, monkeypatch
+):
+    from hearts_server import lobby_socket
+
+    monkeypatch.setattr(lobby_socket, "create_multiplayer_game", lambda *args: None)
+    connect, _ = lobby_sockets
+    lobby = create_lobby("Host")
+    _, guest_token = join_lobby(lobby.code, "Guest")
+    host_token = lobby.host_token
+    host = connect(lobby, host_token)
+    guest = connect(lobby, guest_token)
+    host.emit("start_game", {"difficulty": "easy"}, namespace="/lobby")
+    assert lobby.status == "playing"
+    host.get_received("/lobby")
+    guest.get_received("/lobby")
+
+    ack = guest.emit("leave", namespace="/lobby", callback=True)
+    assert ack == {"ok": False, "error": "Game has already started"}
+    assert received(guest, "error") == [{"message": "Game has already started"}]
+
+    host_ack = host.emit("leave", namespace="/lobby", callback=True)
+    assert host_ack == {"ok": False, "error": "Game has already started"}
+    host_events = host.get_received("/lobby")
+    assert [e["args"][0] for e in host_events if e["name"] == "error"] == [
+        {"message": "Game has already started"}
+    ]
+    assert not any(
+        e["name"] in ("lobby_update", "lobby_closed") for e in host_events
+    )
+
+    assert lobby.status == "playing"
+    assert lobby.host_token == host_token
+    assert lobby.player_tokens == {host_token: 0, guest_token: 1}
+    assert lobby.seats[0] is not None and lobby.seats[0].player_token == host_token
+    assert lobby.seats[1] is not None and lobby.seats[1].player_token == guest_token

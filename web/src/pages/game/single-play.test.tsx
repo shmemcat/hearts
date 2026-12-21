@@ -28,6 +28,7 @@ const socketMocks = vi.hoisted(() => ({
    onPlay: null as ((ev: PlayEvent) => void) | null,
    onTrickComplete: null as (() => void) | null,
    onState: null as ((state: GameSocketState) => void) | null,
+   onError: null as ((msg: string) => void) | null,
    onDisconnect: null as (() => void) | null,
    onReconnect: null as (() => void) | null,
 }));
@@ -47,7 +48,10 @@ vi.mock("@/lib/gameSocket", () => ({
       socketMocks.onState = cb;
       return vi.fn();
    },
-   onError: vi.fn(() => vi.fn()),
+   onError: (cb: (msg: string) => void) => {
+      socketMocks.onError = cb;
+      return vi.fn();
+   },
    onDisconnect: (cb: () => void) => {
       socketMocks.onDisconnect = cb;
       return vi.fn();
@@ -125,6 +129,7 @@ beforeEach(() => {
    socketMocks.onPlay = null;
    socketMocks.onTrickComplete = null;
    socketMocks.onState = null;
+   socketMocks.onError = null;
    socketMocks.onDisconnect = null;
    socketMocks.onReconnect = null;
 });
@@ -854,6 +859,55 @@ describe("PlayGamePage – reconnect and recovery regressions", () => {
          expect(
             screen.getByRole("button", { name: "Card A of h" })
          ).toBeInTheDocument();
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("does not fire duplicate WS advance on concurrent getGameState + on_connect state, and still re-sends on disconnect/reconnect", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         const aiTurnState = createMockGameState({
+            round: 4,
+            pass_direction: "none",
+            phase: "playing",
+            whose_turn: 2,
+            human_hand: ["5d", "Js"],
+            legal_plays: [],
+            current_trick: [null, null, null, null],
+         });
+         mockGetGameState.mockResolvedValue({ ok: true, data: aiTurnState });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+
+         // getGameState resolved while socket is connected -> advance #1 sent.
+         expect(socketMocks.sendAdvance).toHaveBeenCalledTimes(1);
+
+         // Server's initial on_connect "state" arrives with the same AI turn ->
+         // must NOT clear advanceSentRef or fire a duplicate advance.
+         act(() => socketMocks.onState?.({ ...aiTurnState }));
+         expect(socketMocks.sendAdvance).toHaveBeenCalledTimes(1);
+         expect(mockAdvanceGame).not.toHaveBeenCalled();
+         expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+         // Even if a benign race error arrives while advance is in flight,
+         // it must not unmount the game onto a fatal error screen.
+         act(() => socketMocks.onError?.("Already human's turn"));
+         expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+         // Disconnect + reconnect pushing the same AI turn must cleanly re-send advance.
+         socketMocks.isConnected.mockReturnValue(false);
+         act(() => socketMocks.onDisconnect?.());
+         socketMocks.isConnected.mockReturnValue(true);
+         act(() => socketMocks.onReconnect?.());
+         act(() => socketMocks.onState?.({ ...aiTurnState }));
+         expect(socketMocks.sendAdvance).toHaveBeenCalledTimes(2);
       } finally {
          vi.useRealTimers();
       }

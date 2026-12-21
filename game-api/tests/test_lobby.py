@@ -198,6 +198,20 @@ class TestLeaveLobby:
         leave_lobby(lobby.code, lobby.host_token)
         assert lobby.host_token == guest_token
 
+    def test_returns_none_and_preserves_state_when_playing(self):
+        lobby = create_lobby("Host")
+        _, guest_token = join_lobby(lobby.code, "Guest")
+        host_token = lobby.host_token
+        start_game(lobby.code, "easy")
+
+        assert leave_lobby(lobby.code, guest_token) is None
+        assert leave_lobby(lobby.code, host_token) is None
+        assert lobby.status == "playing"
+        assert lobby.host_token == host_token
+        assert lobby.player_tokens == {host_token: 0, guest_token: 1}
+        assert lobby.seats[0] is not None and lobby.seats[0].player_token == host_token
+        assert lobby.seats[1] is not None and lobby.seats[1].player_token == guest_token
+
 
 class TestMigrateHost:
     def test_transfers_in_join_order_regardless_of_seat_choice(self):
@@ -284,6 +298,34 @@ class TestStartGame:
         start_game(lobby.code, "easy")
         with pytest.raises(ValueError, match="already started"):
             start_game(lobby.code, "easy")
+
+    def test_assigns_unique_lowest_bot_names_around_existing_ai_seats(self):
+        from hearts_server.lobby import Seat
+
+        # Play Again scenario: human leaves seat 1 while Bot 1 & Bot 2 occupy seats 2 & 3.
+        lobby = create_lobby("Host")
+        lobby.seats[2] = Seat(name="Bot 1", is_ai=True, icon="robot")
+        lobby.seats[3] = Seat(name="Bot 2", is_ai=True, icon="robot")
+        start_game(lobby.code, "easy")
+
+        bot_names = [s.name for s in lobby.seats if s and s.is_ai]
+        assert len(bot_names) == len(set(bot_names)) == 3
+        assert lobby.seats[1].name == "Bot 3"
+
+        # create_lobby with num_ai=1 puts Bot 1 in seat 3; starting fills seats 1 & 2 uniquely.
+        lobby2 = create_lobby("Host", num_ai=1)
+        start_game(lobby2.code, "easy")
+        bot_names2 = [s.name for s in lobby2.seats if s and s.is_ai]
+        assert len(bot_names2) == len(set(bot_names2)) == 3
+        assert set(bot_names2) == {"Bot 1", "Bot 2", "Bot 3"}
+
+        # Existing Bot 2 in seat 2 -> empty seats 1 & 3 pick lowest unused: Bot 1, Bot 3.
+        lobby3 = create_lobby("Host")
+        lobby3.seats[2] = Seat(name="Bot 2", is_ai=True, icon="robot")
+        start_game(lobby3.code, "easy")
+        assert lobby3.seats[1].name == "Bot 1"
+        assert lobby3.seats[2].name == "Bot 2"
+        assert lobby3.seats[3].name == "Bot 3"
 
 
 class TestExpiration:

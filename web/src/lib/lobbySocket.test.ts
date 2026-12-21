@@ -74,6 +74,49 @@ describe("leaving from game results", () => {
       expect(socket.emit).not.toHaveBeenCalled();
       expect(socket.disconnect).toHaveBeenCalledOnce();
    });
+
+   it("rejects when game_started arrives while trying to leave", async () => {
+      const leaving = leaveLobby("ABC123", "guest-token");
+      const rejected = expect(leaving).rejects.toThrow(
+         "Game has already started"
+      );
+      socket.handlers.game_started({ game_id: "game-2", difficulty: "easy" });
+      await rejected;
+      expect(socket.disconnect).toHaveBeenCalledOnce();
+   });
+
+   it("rejects when lobby_update reports playing status while trying to leave", async () => {
+      const leaving = leaveLobby("ABC123", "guest-token");
+      const rejected = expect(leaving).rejects.toThrow(
+         "Game has already started"
+      );
+      socket.handlers.lobby_update({
+         code: "ABC123",
+         status: "playing",
+         game_id: "game-2",
+         seats: [],
+      });
+      await rejected;
+      expect(socket.disconnect).toHaveBeenCalledOnce();
+   });
+
+   it("rejects when server leave ack indicates the game has already started", async () => {
+      const leaving = leaveLobby("ABC123", "guest-token");
+      const rejected = expect(leaving).rejects.toThrow(
+         "Game has already started"
+      );
+      socket.handlers.lobby_session({
+         player_token: "guest-token",
+         seat_index: 1,
+      });
+      expect(socket.emit).toHaveBeenCalledWith("leave", expect.any(Function));
+      socket.emit.mock.calls[0][1]({
+         ok: false,
+         error: "Game has already started",
+      });
+      await rejected;
+      expect(socket.disconnect).toHaveBeenCalledOnce();
+   });
 });
 
 vi.mock("socket.io-client", () => ({ io: transport.io }));

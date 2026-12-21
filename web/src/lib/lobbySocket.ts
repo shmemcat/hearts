@@ -164,12 +164,26 @@ export function leaveLobby(code: string, playerToken: string): Promise<void> {
          else resolve();
       };
       connection.on("lobby_closed", () => finish());
+      connection.on("game_started", () =>
+         finish(new Error("Game has already started"))
+      );
+      connection.on("lobby_update", (state?: LobbyState) => {
+         if (state?.status === "playing") {
+            finish(new Error("Game has already started"));
+         }
+      });
       connection.on("lobby_session", (event: LobbySessionEvent) => {
          if (event.player_token !== playerToken || event.seat_index === null) {
             finish();
             return;
          }
-         connection.emit("leave", () => finish());
+         connection.emit("leave", (ack?: { ok?: boolean; error?: string }) => {
+            if (ack && ack.ok === false) {
+               finish(new Error(ack.error || "Could not leave the lobby."));
+               return;
+            }
+            finish();
+         });
       });
       connection.on(
          "connect_error",

@@ -773,6 +773,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          if (!s || s.game_over) return;
          if (loadingRef.current) return;
          if (concededRef.current || terminatedRef.current) return;
+         if (animationHoldRef.current || moonOverlayActiveRef.current) return;
 
          const elapsed = Date.now() - lastSocketEventRef.current;
          if (elapsed < STALL_THRESHOLD_MS) return;
@@ -780,12 +781,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          const seat = mySeatRef.current;
          const isMyTurn =
             s.phase === "playing" && seat !== null && s.whose_turn === seat;
-         const myHand = s.my_hand ?? s.human_hand ?? [];
-         if (
-            isMyTurn &&
-            ((s.legal_plays?.length ?? 0) > 0 || myHand.length === 0)
-         )
-            return;
+         if (isMyTurn && (s.legal_plays?.length ?? 0) > 0) return;
 
          sendMultiRequestState();
          lastSocketEventRef.current = Date.now();

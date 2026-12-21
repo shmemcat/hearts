@@ -87,6 +87,14 @@ function buildTrickSlots(currentTrick: CurrentTrickSlot[]): {
    return { slots, plays };
 }
 
+function getTurnKey(s: GameState | null): string | null {
+   if (!s) return null;
+   const trickKey = (s.current_trick ?? [])
+      .map((slot) => (slot ? `${slot.player_index}:${slot.card}` : ""))
+      .join(",");
+   return `${s.round}:${s.phase}:${s.whose_turn}:${s.human_hand.length}:${trickKey}:${s.game_over}`;
+}
+
 export default function PlayGamePage() {
    const [searchParams] = useSearchParams();
    const gameId = searchParams.get("game_id") ?? "";
@@ -135,6 +143,7 @@ export default function PlayGamePage() {
    ]);
    const [noPassHold, setNoPassHold] = useState(false);
    const [reconnecting, setReconnecting] = useState(false);
+   const [advanceEpoch, setAdvanceEpoch] = useState(0);
    const [roundBanner, setRoundBanner] = useState<{
       round: number;
    } | null>(null);
@@ -146,6 +155,8 @@ export default function PlayGamePage() {
    const playInFlightRef = useRef(false);
    const concedeInFlightRef = useRef(false);
    const advanceSentRef = useRef(false);
+   const advanceSentTurnRef = useRef<string | null>(null);
+   const awaitingReconnectStateRef = useRef(false);
    const restAdvanceInFlightRef = useRef(false);
    const stateRef = useRef(state);
    stateRef.current = state;
@@ -167,9 +178,25 @@ export default function PlayGamePage() {
       }
 
       pendingStateRef.current = null;
-      advanceSentRef.current = false;
       playInFlightRef.current = false;
       lastHumanCardRef.current = null;
+
+      const incomingTurnKey = getTurnKey(pending);
+      const isReconnectResync = awaitingReconnectStateRef.current;
+      if (
+         isReconnectResync ||
+         pending.round_just_ended ||
+         incomingTurnKey !== advanceSentTurnRef.current
+      ) {
+         advanceSentRef.current = false;
+         advanceSentTurnRef.current = null;
+      }
+      if (isReconnectResync) {
+         awaitingReconnectStateRef.current = false;
+         if (!pending.round_just_ended) {
+            setAdvanceEpoch((e) => e + 1);
+         }
+      }
 
       // Intercept round-end: show round summary instead of transitioning
       if (pending.round_just_ended) {
@@ -345,7 +372,6 @@ export default function PlayGamePage() {
       });
 
       const unsubState = onGameSocketState((data: GameSocketState) => {
-         advanceSentRef.current = false;
          pendingStateRef.current = data;
          if (data.round_just_ended) {
             if (!isActive()) {
@@ -359,6 +385,15 @@ export default function PlayGamePage() {
       });
 
       const unsubError = onGameSocketError((msg: string) => {
+         if (
+            advanceSentRef.current &&
+            (msg === "Already human's turn" ||
+               msg === "Game is not in playing phase")
+         ) {
+            advanceSentRef.current = false;
+            advanceSentTurnRef.current = null;
+            return;
+         }
          setError(msg);
          playInFlightRef.current = false;
          lastHumanCardRef.current = null;
@@ -368,6 +403,9 @@ export default function PlayGamePage() {
          setReconnecting(true);
          playInFlightRef.current = false;
          lastHumanCardRef.current = null;
+         advanceSentRef.current = false;
+         advanceSentTurnRef.current = null;
+         awaitingReconnectStateRef.current = true;
       });
 
       const unsubReconnect = onGameSocketReconnect(() => {
@@ -391,6 +429,9 @@ export default function PlayGamePage() {
          return;
       }
       let cancelled = false;
+      advanceSentRef.current = false;
+      advanceSentTurnRef.current = null;
+      awaitingReconnectStateRef.current = false;
       setLoading(true);
       setNotFound(false);
       setError(null);
@@ -405,6 +446,7 @@ export default function PlayGamePage() {
                return;
             }
             const data = result.data;
+            awaitingReconnectStateRef.current = false;
             setState(data);
             setLoading(false);
             prevScoresRef.current = data.players.map(
@@ -474,16 +516,24 @@ export default function PlayGamePage() {
    ]);
 
    // ── AI turn: advance when it's not the human's turn ────────────────
+   const aiTurnPhase = state?.phase ?? null;
+   const aiTurnWhoseTurn = state?.whose_turn ?? null;
+   const aiTurnGameOver = state?.game_over ?? false;
+   const aiTurnKey = getTurnKey(state);
+   const hasRoundSummary = roundSummary !== null;
+
    useEffect(() => {
       if (
          !gameId ||
-         !state ||
-         state.phase !== "playing" ||
-         state.game_over ||
-         state.whose_turn === 0 ||
+         aiTurnPhase !== "playing" ||
+         aiTurnGameOver ||
+         aiTurnWhoseTurn === null ||
+         aiTurnWhoseTurn === 0 ||
          loading ||
          busy ||
          noPassHold ||
+         hasRoundSummary ||
+         awaitingReconnectStateRef.current ||
          advanceSentRef.current ||
          restAdvanceInFlightRef.current
       ) {
@@ -491,6 +541,7 @@ export default function PlayGamePage() {
       }
 
       advanceSentRef.current = true;
+      advanceSentTurnRef.current = aiTurnKey;
 
       if (isGameSocketConnected()) {
          sendGameSocketAdvance();
@@ -504,6 +555,7 @@ export default function PlayGamePage() {
                if (!result.ok) {
                   setError(result.error);
                   advanceSentRef.current = false;
+                  advanceSentTurnRef.current = null;
                   return;
                }
                const plays = result.data.intermediate_plays ?? [];
@@ -522,14 +574,20 @@ export default function PlayGamePage() {
                   e instanceof Error ? e.message : "Failed to advance game"
                );
                advanceSentRef.current = false;
+               advanceSentTurnRef.current = null;
             });
       }
    }, [
       gameId,
-      state,
+      aiTurnPhase,
+      aiTurnGameOver,
+      aiTurnWhoseTurn,
+      aiTurnKey,
+      advanceEpoch,
       loading,
       busy,
       noPassHold,
+      hasRoundSummary,
       enqueue,
       enqueueRestPlays,
       isActive,
@@ -570,7 +628,10 @@ export default function PlayGamePage() {
                   playInFlightRef.current = false;
                   lastHumanCardRef.current = null;
                   advanceSentRef.current = false;
+                  advanceSentTurnRef.current = null;
+                  awaitingReconnectStateRef.current = false;
                   setState({ ...result.data });
+                  setAdvanceEpoch((e) => e + 1);
                   prevScoresRef.current = result.data.players.map(
                      (p: { score: number }) => p.score
                   );
