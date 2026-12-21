@@ -869,7 +869,19 @@ export default function PlayGamePage() {
 
    const handlePlayCard = useCallback(
       (code: string) => {
-         if (!gameId || playInFlightRef.current) return;
+         if (!gameId || playInFlightRef.current || isActive()) {
+            return;
+         }
+         const currentState = stateRef.current;
+         if (
+            !currentState ||
+            currentState.phase !== "playing" ||
+            currentState.game_over ||
+            currentState.whose_turn !== 0 ||
+            !currentState.legal_plays.includes(code)
+         ) {
+            return;
+         }
          playInFlightRef.current = true;
 
          const cardsOnTable =
@@ -921,7 +933,7 @@ export default function PlayGamePage() {
                });
          }
       },
-      [gameId, showImmediately, enqueue, enqueueRestPlays]
+      [gameId, isActive, showImmediately, enqueue, enqueueRestPlays]
    );
 
    // ── Concede handler ────────────────────────────────────────────────
@@ -1521,6 +1533,7 @@ export default function PlayGamePage() {
                                  onCardClick={
                                     !busy &&
                                     state.whose_turn === 0 &&
+                                    state.legal_plays.length > 0 &&
                                     !state.game_over
                                        ? handlePlayCard
                                        : undefined
