@@ -95,6 +95,15 @@ function getTurnKey(s: GameState | null): string | null {
    return `${s.round}:${s.phase}:${s.whose_turn}:${s.human_hand.length}:${trickKey}:${s.game_over}`;
 }
 
+interface PassTransitionState {
+   phase: "exiting" | "gap" | "entering";
+   displayHand: string[];
+   exitingCodes?: Set<string>;
+   exitDir?: "left" | "right" | "up";
+   enteringCodes?: Set<string>;
+   enterDir?: "left" | "right" | "above";
+}
+
 export default function PlayGamePage() {
    const [searchParams] = useSearchParams();
    const gameId = searchParams.get("game_id") ?? "";
@@ -127,14 +136,8 @@ export default function PlayGamePage() {
       round: number;
       players: { name: string; score: number; icon?: string }[];
    } | null>(null);
-   const [passTransition, setPassTransition] = useState<{
-      phase: "exiting" | "gap" | "entering";
-      displayHand: string[];
-      exitingCodes?: Set<string>;
-      exitDir?: "left" | "right" | "up";
-      enteringCodes?: Set<string>;
-      enterDir?: "left" | "right" | "above";
-   } | null>(null);
+   const [passTransition, setPassTransition] =
+      useState<PassTransitionState | null>(null);
    const [shootTheMoon, setShootTheMoon] = useState<ShootTheMoonData | null>(
       null
    );
@@ -158,6 +161,21 @@ export default function PlayGamePage() {
    const advanceSentTurnRef = useRef<string | null>(null);
    const awaitingReconnectStateRef = useRef(false);
    const restAdvanceInFlightRef = useRef(false);
+   const restPlayInFlightRef = useRef(false);
+   const passTransitionRef = useRef<PassTransitionState | null>(null);
+   const passTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+   const passGenRef = useRef(0);
+   const clearPassTimers = useCallback(() => {
+      for (const t of passTimersRef.current) clearTimeout(t);
+      passTimersRef.current = [];
+   }, []);
+   const updatePassTransition = useCallback(
+      (next: PassTransitionState | null) => {
+         passTransitionRef.current = next;
+         setPassTransition(next);
+      },
+      []
+   );
    const stateRef = useRef(state);
    stateRef.current = state;
    const prevScoresRef = useRef<number[]>([0, 0, 0, 0]);
@@ -169,11 +187,15 @@ export default function PlayGamePage() {
 
    // ── Play queue (animation) ─────────────────────────────────────────
    const applyPendingState = useCallback(() => {
+      if (passTransitionRef.current) return;
       const pending = pendingStateRef.current;
       if (!pending) return;
 
-      // If mid-round moon overlay is still active and round ended, defer
-      if (pending.round_just_ended && moonOverlayActiveRef.current) {
+      // If mid-round moon overlay is still active and round or game ended, defer
+      if (
+         moonOverlayActiveRef.current &&
+         (pending.round_just_ended || pending.game_over)
+      ) {
          return;
       }
 
@@ -252,6 +274,9 @@ export default function PlayGamePage() {
          return;
       }
 
+      if (pending.game_over) {
+         moonAdjustmentRef.current = [0, 0, 0, 0];
+      }
       setState({ ...pending });
       prevScoresRef.current = pending.players.map(
          (p: { score: number }) => p.score
@@ -372,13 +397,22 @@ export default function PlayGamePage() {
       });
 
       const unsubState = onGameSocketState((data: GameSocketState) => {
-         pendingStateRef.current = data;
-         if (data.round_just_ended) {
-            if (!isActive()) {
-               applyPendingRef.current();
+         if (restAdvanceInFlightRef.current || restPlayInFlightRef.current) {
+            return;
+         }
+         if (passTransitionRef.current) {
+            const existing = pendingStateRef.current;
+            const isStalePrePass =
+               existing != null &&
+               existing.round === data.round &&
+               existing.phase === "playing" &&
+               data.phase === "passing";
+            if (!isStalePrePass) {
+               pendingStateRef.current = data;
             }
             return;
          }
+         pendingStateRef.current = data;
          if (!isActive()) {
             applyPendingRef.current();
          }
@@ -432,6 +466,12 @@ export default function PlayGamePage() {
       advanceSentRef.current = false;
       advanceSentTurnRef.current = null;
       awaitingReconnectStateRef.current = false;
+      restAdvanceInFlightRef.current = false;
+      restPlayInFlightRef.current = false;
+      passGenRef.current += 1;
+      clearPassTimers();
+      updatePassTransition(null);
+      setSubmitting(false);
       setLoading(true);
       setNotFound(false);
       setError(null);
@@ -470,7 +510,7 @@ export default function PlayGamePage() {
       return () => {
          cancelled = true;
       };
-   }, [gameId, setSlots]);
+   }, [gameId, setSlots, clearPassTimers, updatePassTransition]);
 
    // ── Record stats when game ends ───────────────────────────────────
    useEffect(() => {
@@ -515,12 +555,22 @@ export default function PlayGamePage() {
       addToast,
    ]);
 
+   // Cancel pass transition timers on unmount
+   useEffect(() => {
+      return () => {
+         passGenRef.current += 1;
+         clearPassTimers();
+         passTransitionRef.current = null;
+      };
+   }, [clearPassTimers]);
+
    // ── AI turn: advance when it's not the human's turn ────────────────
    const aiTurnPhase = state?.phase ?? null;
    const aiTurnWhoseTurn = state?.whose_turn ?? null;
    const aiTurnGameOver = state?.game_over ?? false;
    const aiTurnKey = getTurnKey(state);
    const hasRoundSummary = roundSummary !== null;
+   const hasPassTransition = passTransition !== null;
 
    useEffect(() => {
       if (
@@ -532,7 +582,9 @@ export default function PlayGamePage() {
          loading ||
          busy ||
          noPassHold ||
+         hasPassTransition ||
          hasRoundSummary ||
+         conceded ||
          awaitingReconnectStateRef.current ||
          advanceSentRef.current ||
          restAdvanceInFlightRef.current
@@ -575,6 +627,9 @@ export default function PlayGamePage() {
                );
                advanceSentRef.current = false;
                advanceSentTurnRef.current = null;
+            })
+            .finally(() => {
+               restAdvanceInFlightRef.current = false;
             });
       }
    }, [
@@ -587,7 +642,9 @@ export default function PlayGamePage() {
       loading,
       busy,
       noPassHold,
+      hasPassTransition,
       hasRoundSummary,
+      conceded,
       enqueue,
       enqueueRestPlays,
       isActive,
@@ -611,6 +668,7 @@ export default function PlayGamePage() {
          busy ||
          loading ||
          noPassHold ||
+         passTransition ||
          roundSummary ||
          shootTheMoon ||
          conceded ||
@@ -620,7 +678,8 @@ export default function PlayGamePage() {
       }
       let cancelled = false;
       const t = setTimeout(() => {
-         if (restAdvanceInFlightRef.current) return;
+         if (restAdvanceInFlightRef.current || restPlayInFlightRef.current)
+            return;
          getGameState(gameId)
             .then((result) => {
                if (cancelled) return;
@@ -630,6 +689,9 @@ export default function PlayGamePage() {
                   advanceSentRef.current = false;
                   advanceSentTurnRef.current = null;
                   awaitingReconnectStateRef.current = false;
+                  if (result.data.game_over) {
+                     moonAdjustmentRef.current = [0, 0, 0, 0];
+                  }
                   setState({ ...result.data });
                   setAdvanceEpoch((e) => e + 1);
                   prevScoresRef.current = result.data.players.map(
@@ -662,6 +724,7 @@ export default function PlayGamePage() {
       busy,
       loading,
       noPassHold,
+      passTransition,
       roundSummary,
       shootTheMoon,
       conceded,
@@ -696,6 +759,12 @@ export default function PlayGamePage() {
       moonOverlayActiveRef.current = false;
       moonAdjustmentRef.current = [0, 0, 0, 0];
    }, [currentRound]);
+
+   useEffect(() => {
+      if (state?.game_over) {
+         moonAdjustmentRef.current = [0, 0, 0, 0];
+      }
+   }, [state?.game_over]);
 
    // Track when a heart first appears on the visible trick table
    useEffect(() => {
@@ -830,7 +899,8 @@ export default function PlayGamePage() {
    }, []);
 
    const handleSubmitPass = useCallback(() => {
-      if (!gameId || passSelection.size !== 3) return;
+      if (!gameId || passSelection.size !== 3 || passTransitionRef.current)
+         return;
       const currentState = stateRef.current;
       if (!currentState) return;
 
@@ -844,11 +914,15 @@ export default function PlayGamePage() {
       const passedSet = new Set(passSelection);
       const cards = Array.from(passSelection) as [string, string, string];
 
+      clearPassTimers();
+      const gen = ++passGenRef.current;
+      pendingStateRef.current = null;
+
       setSubmitting(true);
       setPassSelection(new Set());
 
       // Phase 1: slide passed cards out (keep them selected/raised for continuity)
-      setPassTransition({
+      updatePassTransition({
          phase: "exiting",
          displayHand: oldHand,
          exitingCodes: passedSet,
@@ -856,15 +930,30 @@ export default function PlayGamePage() {
       });
 
       const apiPromise = submitPass(gameId, { cards });
-      const exitTimer = new Promise<void>((r) => setTimeout(r, PASS_EXIT_MS));
+      const exitTimer = new Promise<void>((r) => {
+         const t = setTimeout(r, PASS_EXIT_MS);
+         passTimersRef.current.push(t);
+      });
 
       Promise.all([apiPromise, exitTimer])
          .then(([result]) => {
+            if (passGenRef.current !== gen) return;
             if (!result.ok) {
                setError(result.error);
-               setPassTransition(null);
+               updatePassTransition(null);
                setSubmitting(false);
                return;
+            }
+
+            const existingPending = pendingStateRef.current;
+            const hasNewerPending =
+               existingPending != null &&
+               (existingPending.round > result.data.round ||
+                  (existingPending.round === result.data.round &&
+                     existingPending.phase === "playing") ||
+                  existingPending.game_over);
+            if (!hasNewerPending) {
+               pendingStateRef.current = result.data;
             }
 
             const newHand: string[] = result.data.human_hand;
@@ -876,14 +965,15 @@ export default function PlayGamePage() {
             const receivedSet = new Set(received);
 
             // Phase 2: show hand with passed cards removed (brief gap)
-            setPassTransition({
+            updatePassTransition({
                phase: "gap",
                displayHand: remainingHand,
             });
 
-            setTimeout(() => {
+            const gapTimer = setTimeout(() => {
+               if (passGenRef.current !== gen) return;
                // Phase 3: show full new hand with received cards entering
-               setPassTransition({
+               updatePassTransition({
                   phase: "entering",
                   displayHand: newHand,
                   enteringCodes: receivedSet,
@@ -891,20 +981,28 @@ export default function PlayGamePage() {
                });
 
                // After enter + settle animation, transition is done
-               setTimeout(() => {
-                  setPassTransition(null);
-                  setState(result.data);
+               const enterTimer = setTimeout(() => {
+                  if (passGenRef.current !== gen) return;
+                  updatePassTransition(null);
                   setSubmitting(false);
-                  reset();
+                  if (!pendingStateRef.current) {
+                     pendingStateRef.current = result.data;
+                  }
+                  if (!isActiveRef.current()) {
+                     applyPendingRef.current();
+                  }
                }, 1600);
+               passTimersRef.current.push(enterTimer);
             }, 500);
+            passTimersRef.current.push(gapTimer);
          })
          .catch((e) => {
+            if (passGenRef.current !== gen) return;
             setError(e instanceof Error ? e.message : "Submit failed");
-            setPassTransition(null);
+            updatePassTransition(null);
             setSubmitting(false);
          });
-   }, [gameId, passSelection, reset]);
+   }, [gameId, passSelection, clearPassTimers, updatePassTransition]);
 
    const handleContinueRound = useCallback(() => {
       moonAdjustmentRef.current = [0, 0, 0, 0];
@@ -941,17 +1039,23 @@ export default function PlayGamePage() {
    const handleMidRoundMoonContinue = useCallback(() => {
       if (!shootTheMoon) return;
       const shooterIdx = shootTheMoon.shooterIndex;
-      moonAdjustmentRef.current = [0, 1, 2, 3].map((i) =>
-         i === shooterIdx ? 0 : 26
-      );
+      const pending = pendingStateRef.current;
       moonOverlayActiveRef.current = false;
       setShootTheMoon(null);
 
-      // If the round ended while the overlay was showing, process it now
-      // (shows round summary without re-showing the moon celebration)
-      if (pendingStateRef.current?.round_just_ended) {
+      // If the round or game ended while the overlay was showing, process it now
+      // (shows round summary or game over without re-showing the moon celebration)
+      if (pending?.round_just_ended || pending?.game_over) {
+         moonAdjustmentRef.current = pending.game_over
+            ? [0, 0, 0, 0]
+            : [0, 1, 2, 3].map((i) => (i === shooterIdx ? 0 : 26));
          applyPendingState();
+         return;
       }
+
+      moonAdjustmentRef.current = [0, 1, 2, 3].map((i) =>
+         i === shooterIdx ? 0 : 26
+      );
    }, [shootTheMoon, applyPendingState]);
 
    const handlePlayCard = useCallback(
@@ -993,8 +1097,10 @@ export default function PlayGamePage() {
          if (isGameSocketConnected()) {
             sendGameSocketPlay(code);
          } else {
+            restPlayInFlightRef.current = true;
             submitPlay(gameId, { card: code })
                .then((result) => {
+                  restPlayInFlightRef.current = false;
                   if (!result.ok) {
                      setError(result.error);
                      playInFlightRef.current = false;
@@ -1015,8 +1121,12 @@ export default function PlayGamePage() {
                   }
                })
                .catch((e) => {
+                  restPlayInFlightRef.current = false;
                   setError(e instanceof Error ? e.message : "Play failed");
                   playInFlightRef.current = false;
+               })
+               .finally(() => {
+                  restPlayInFlightRef.current = false;
                });
          }
       },
@@ -1035,6 +1145,11 @@ export default function PlayGamePage() {
             setConcedeError(res.error || "Failed to concede game");
             return;
          }
+         passGenRef.current += 1;
+         clearPassTimers();
+         updatePassTransition(null);
+         setSubmitting(false);
+         pendingStateRef.current = null;
          setConceded(true);
          for (const unlockId of res.newly_unlocked) {
             const info = resolveUnlockId(unlockId);
@@ -1055,7 +1170,7 @@ export default function PlayGamePage() {
       } finally {
          concedeInFlightRef.current = false;
       }
-   }, [gameId, token, addToast]);
+   }, [gameId, token, addToast, clearPassTimers, updatePassTransition]);
 
    // ── Early returns ──────────────────────────────────────────────────
    if (!gameId) {
@@ -1178,7 +1293,8 @@ export default function PlayGamePage() {
    const seatScore = (i: number) =>
       roundSummary
          ? roundSummary.players[i]?.score ?? 0
-         : (state?.players[i]?.score ?? 0) + moonAdjustmentRef.current[i];
+         : (state?.players[i]?.score ?? 0) +
+           (state?.game_over ? 0 : moonAdjustmentRef.current[i]);
    // ── Main render ────────────────────────────────────────────────────
    return (
       <>
@@ -1518,6 +1634,7 @@ export default function PlayGamePage() {
                         roundSummary ||
                         roundBanner ||
                         dealingHand ||
+                        passTransition ||
                         state.game_over
                            ? null
                            : noPassHold
@@ -1606,6 +1723,7 @@ export default function PlayGamePage() {
                   {!roundSummary &&
                      !roundBanner &&
                      !dealingHand &&
+                     !passTransition &&
                      state.phase === "playing" && (
                         <div className={handStyles.handStack}>
                            <div className={handStyles.hand} aria-hidden="true">
@@ -1631,7 +1749,7 @@ export default function PlayGamePage() {
                      )}
 
                   {/* ── Game over modal ──────────────────────────── */}
-                  {state.game_over && !roundSummary && (
+                  {state.game_over && !roundSummary && !shootTheMoon && (
                      <GameOverBlock
                         players={state.players}
                         winnerIndex={state.winner_index}

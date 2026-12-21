@@ -12,9 +12,12 @@ import { renderWithProviders, createMockGameState } from "@/test/helpers";
 import type { PlayEvent, PlayResponse } from "@/types/game";
 import type { GameSocketState } from "@/lib/gameSocket";
 import {
+   BADGE_LINGER_MS,
    CARD_DELAY_MS,
+   CLEAR_MS,
    COLLECT_MS,
    HOLD_MS,
+   PASS_EXIT_MS,
    ROUND_BANNER_MS,
    DEAL_HAND_MS,
    GAME_POLL_TIMEOUT_MS,
@@ -68,12 +71,13 @@ vi.mock("@/lib/gameSocket", () => ({
 const mockGetGameState = vi.fn();
 const mockSubmitPlay = vi.fn();
 const mockAdvanceGame = vi.fn();
+const mockSubmitPass = vi.fn();
 const mockConcedeGame = vi.fn();
 vi.mock("@/lib/gameApi", () => ({
    getGameState: (...args: unknown[]) => mockGetGameState(...args),
    submitPlay: (...args: unknown[]) => mockSubmitPlay(...args),
    advanceGame: (...args: unknown[]) => mockAdvanceGame(...args),
-   submitPass: vi.fn(),
+   submitPass: (...args: unknown[]) => mockSubmitPass(...args),
    concedeGame: (...args: unknown[]) => mockConcedeGame(...args),
    recordGameStats: vi.fn(),
 }));
@@ -121,6 +125,7 @@ beforeEach(() => {
    mockGetGameState.mockReset();
    mockSubmitPlay.mockReset();
    mockAdvanceGame.mockReset();
+   mockSubmitPass.mockReset();
    mockConcedeGame.mockReset();
    socketMocks.isConnected.mockReset();
    socketMocks.isConnected.mockReturnValue(false);
@@ -908,6 +913,656 @@ describe("PlayGamePage – reconnect and recovery regressions", () => {
          act(() => socketMocks.onReconnect?.());
          act(() => socketMocks.onState?.({ ...aiTurnState }));
          expect(socketMocks.sendAdvance).toHaveBeenCalledTimes(2);
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("defers WS on_connect state during passTransition without rendering duplicate hands, firing early aiTurn, or reverting to stale result", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         const passingState = createMockGameState({
+            round: 1,
+            phase: "passing",
+            pass_direction: "left",
+            whose_turn: null,
+            human_hand: ["2c", "3c", "4c", "5d", "6d", "7d"],
+            legal_plays: [],
+            current_trick: [],
+         });
+         const postPassResult = createMockGameState({
+            round: 1,
+            phase: "playing",
+            pass_direction: "left",
+            whose_turn: 2,
+            human_hand: ["5d", "6d", "7d", "Ah", "Kh", "Qh"],
+            legal_plays: [],
+            current_trick: [],
+         });
+         const newerWsState = createMockGameState({
+            round: 1,
+            phase: "playing",
+            pass_direction: "left",
+            whose_turn: 3,
+            human_hand: ["5d", "6d", "7d", "Ah", "Kh", "Qh"],
+            legal_plays: [],
+            current_trick: [{ player_index: 2, card: "2c" }],
+         });
+
+         mockGetGameState.mockResolvedValue({ ok: true, data: passingState });
+         mockSubmitPass.mockResolvedValue({ ok: true, data: postPassResult });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+
+         // Select 3 cards and submit pass -> enters 2.5s passTransition.
+         fireEvent.click(screen.getByRole("button", { name: "Card 2 of c" }));
+         fireEvent.click(screen.getByRole("button", { name: "Card 3 of c" }));
+         fireEvent.click(screen.getByRole("button", { name: "Card 4 of c" }));
+         fireEvent.click(screen.getByRole("button", { name: "Submit Pass" }));
+         expect(mockSubmitPass).toHaveBeenCalledTimes(1);
+
+         // WS on_connect emits playing-phase state mid-exiting.
+         act(() => socketMocks.onState?.({ ...postPassResult }));
+
+         // Must NOT render a second <Hand> or fire aiTurn early.
+         expect(
+            screen.getAllByRole("group", { name: "Your hand" })
+         ).toHaveLength(1);
+         expect(socketMocks.sendAdvance).not.toHaveBeenCalled();
+
+         // Advance through exit -> gap -> entering.
+         await act(async () => {
+            vi.advanceTimersByTime(PASS_EXIT_MS);
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(500);
+         });
+
+         // A newer WS playing state arrives during entering (with 2c already on table).
+         act(() => socketMocks.onState?.({ ...newerWsState }));
+         expect(
+            screen.getAllByRole("group", { name: "Your hand" })
+         ).toHaveLength(1);
+         expect(socketMocks.sendAdvance).not.toHaveBeenCalled();
+
+         // Finish entering animation -> applies latest authoritative state cleanly.
+         await act(async () => {
+            vi.advanceTimersByTime(1600);
+         });
+
+         expect(
+            screen.getAllByRole("group", { name: "Your hand" })
+         ).toHaveLength(1);
+         const trickRegion = screen.getByRole("region", {
+            name: "Current trick",
+         });
+         expect(within(trickRegion).getByText("2")).toBeInTheDocument();
+         expect(socketMocks.sendAdvance).toHaveBeenCalledTimes(1);
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("cancels handleSubmitPass timers cleanly on unmount and on concede", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         const passingState = createMockGameState({
+            round: 1,
+            phase: "passing",
+            pass_direction: "left",
+            whose_turn: null,
+            human_hand: ["2c", "3c", "4c", "5d", "6d", "7d"],
+            legal_plays: [],
+            current_trick: [],
+         });
+         const postPassResult = createMockGameState({
+            round: 1,
+            phase: "playing",
+            pass_direction: "left",
+            whose_turn: 2,
+            human_hand: ["5d", "6d", "7d", "Ah", "Kh", "Qh"],
+            legal_plays: [],
+            current_trick: [],
+         });
+
+         // 1) Unmount mid-passTransition cancels pending timers.
+         mockGetGameState.mockResolvedValue({ ok: true, data: passingState });
+         mockSubmitPass.mockResolvedValue({ ok: true, data: postPassResult });
+
+         const { unmount } = renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+
+         fireEvent.click(screen.getByRole("button", { name: "Card 2 of c" }));
+         fireEvent.click(screen.getByRole("button", { name: "Card 3 of c" }));
+         fireEvent.click(screen.getByRole("button", { name: "Card 4 of c" }));
+         fireEvent.click(screen.getByRole("button", { name: "Submit Pass" }));
+         await act(async () => {
+            vi.advanceTimersByTime(PASS_EXIT_MS);
+            await Promise.resolve();
+         });
+
+         unmount();
+         await act(async () => {
+            vi.advanceTimersByTime(3000);
+         });
+         expect(socketMocks.sendAdvance).not.toHaveBeenCalled();
+
+         // 2) Concede mid-passTransition cancels pending timers and blocks post-pass advance.
+         mockConcedeGame.mockResolvedValue({ ok: true, newly_unlocked: [] });
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+
+         fireEvent.click(screen.getByRole("button", { name: "Card 2 of c" }));
+         fireEvent.click(screen.getByRole("button", { name: "Card 3 of c" }));
+         fireEvent.click(screen.getByRole("button", { name: "Card 4 of c" }));
+         fireEvent.click(screen.getByRole("button", { name: "Submit Pass" }));
+         await act(async () => {
+            vi.advanceTimersByTime(PASS_EXIT_MS);
+            await Promise.resolve();
+         });
+
+         fireEvent.click(screen.getByRole("button", { name: "Concede game" }));
+         fireEvent.click(screen.getByRole("button", { name: "Concede" }));
+         await act(async () => {
+            fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+            await Promise.resolve();
+         });
+         expect(screen.getByText("Game Conceded")).toBeInTheDocument();
+
+         await act(async () => {
+            vi.advanceTimersByTime(3000);
+         });
+         expect(screen.getByText("Game Conceded")).toBeInTheDocument();
+         expect(socketMocks.sendAdvance).not.toHaveBeenCalled();
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("ignores racing WS on_connect state while REST advanceGame is in flight so round-end deltas and heart counts stay intact", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(false);
+         const initialState = createMockGameState({
+            round: 2,
+            phase: "playing",
+            whose_turn: 1,
+            human_hand: [],
+            legal_plays: [],
+            players: [
+               { name: "You", score: 10 },
+               { name: "Alice", score: 20 },
+               { name: "Bob", score: 30 },
+               { name: "Carol", score: 40 },
+            ],
+            current_trick: [{ player_index: 0, card: "2s" }],
+         });
+         const postRoundPlayers = [
+            { name: "You", score: 10 },
+            { name: "Alice", score: 20 },
+            { name: "Bob", score: 43 },
+            { name: "Carol", score: 40 },
+         ];
+         const postRoundBase = createMockGameState({
+            round: 3,
+            phase: "passing",
+            pass_direction: "across",
+            whose_turn: null,
+            human_hand: ["2c", "3c", "4c"],
+            legal_plays: [],
+            players: postRoundPlayers,
+            current_trick: [],
+         });
+
+         let resolveAdvance!: (value: { ok: true; data: PlayResponse }) => void;
+         mockGetGameState.mockResolvedValue({ ok: true, data: initialState });
+         mockAdvanceGame.mockReturnValue(
+            new Promise((resolve) => {
+               resolveAdvance = resolve;
+            })
+         );
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         expect(mockAdvanceGame).toHaveBeenCalledTimes(1);
+
+         // WS finishes handshake while REST advanceGame is still in flight and
+         // emits post-advance state without round_just_ended.
+         socketMocks.isConnected.mockReturnValue(true);
+         act(() => socketMocks.onState?.({ ...postRoundBase }));
+
+         // Now REST advanceGame resolves with the authoritative plays + round_just_ended.
+         await act(async () => {
+            resolveAdvance({
+               ok: true,
+               data: {
+                  ...postRoundBase,
+                  round_just_ended: true,
+                  intermediate_plays: [
+                     { player_index: 1, card: "Qs" },
+                     { player_index: 2, card: "As" },
+                     { player_index: 3, card: "3s" },
+                  ],
+               } as PlayResponse,
+            });
+            await Promise.resolve();
+         });
+
+         // Drain 3 AI plays + trick_complete animation.
+         await act(async () => {
+            vi.advanceTimersByTime(
+               CARD_DELAY_MS * 3 +
+                  HOLD_MS +
+                  COLLECT_MS +
+                  BADGE_LINGER_MS +
+                  CLEAR_MS +
+                  100
+            );
+         });
+
+         // Must NOT trigger false Shoot the Moon or zero out RoundSummaryOverlay deltas.
+         expect(screen.queryByText("Shot the Moon!")).not.toBeInTheDocument();
+         expect(screen.getByText("Round 2 Complete")).toBeInTheDocument();
+         expect(screen.getByText("+13")).toBeInTheDocument();
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("ignores racing WS on_connect state while REST submitPlay is in flight so Qs is not double-counted", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(false);
+         const initialState = createMockGameState({
+            round: 1,
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: ["2d", "4s"],
+            legal_plays: ["2d", "4s"],
+            current_trick: [null, null, null, null],
+         });
+         const afterFirstPlayState = createMockGameState({
+            round: 1,
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: ["4s"],
+            legal_plays: ["4s"],
+            current_trick: [{ player_index: 3, card: "Qs" }],
+         });
+         const afterSecondPlayState = createMockGameState({
+            round: 1,
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: [],
+            legal_plays: [],
+            current_trick: [],
+         });
+
+         let resolvePlay!: (value: { ok: true; data: PlayResponse }) => void;
+         mockGetGameState.mockResolvedValue({ ok: true, data: initialState });
+         mockSubmitPlay.mockReturnValueOnce(
+            new Promise((resolve) => {
+               resolvePlay = resolve;
+            })
+         );
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+
+         // Human plays 2d over REST fallback while socket is disconnected.
+         fireEvent.click(screen.getByRole("button", { name: "Card 2 of d" }));
+         expect(mockSubmitPlay).toHaveBeenCalledTimes(1);
+
+         // WS connects mid-flight and emits the post-play state containing Qs on trick 2.
+         socketMocks.isConnected.mockReturnValue(true);
+         act(() => socketMocks.onState?.({ ...afterFirstPlayState }));
+
+         // REST submitPlay resolves with trick 1 plays + AI 3 leading Qs on trick 2.
+         await act(async () => {
+            resolvePlay({
+               ok: true,
+               data: {
+                  ...afterFirstPlayState,
+                  intermediate_plays: [
+                     { player_index: 0, card: "2d" },
+                     { player_index: 1, card: "3d" },
+                     { player_index: 2, card: "4d" },
+                     { player_index: 3, card: "5d" },
+                     { player_index: 3, card: "Qs" },
+                  ],
+               } as PlayResponse,
+            });
+            await Promise.resolve();
+         });
+
+         // Drain trick 1 (3 AI plays + trick_complete) + trick 2 lead (Qs).
+         await act(async () => {
+            vi.advanceTimersByTime(
+               CARD_DELAY_MS * 4 + HOLD_MS + COLLECT_MS + CLEAR_MS + 100
+            );
+         });
+
+         // Complete trick 2 over WS so AI 3 wins Qs (13 pts, NOT 26).
+         fireEvent.click(screen.getByRole("button", { name: "Card 4 of s" }));
+         act(() => {
+            socketMocks.onPlay?.({ player_index: 0, card: "4s" });
+            socketMocks.onPlay?.({ player_index: 1, card: "2s" });
+            socketMocks.onPlay?.({ player_index: 2, card: "3s" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onState?.({ ...afterSecondPlayState });
+         });
+
+         // Flush trickResult first so heartsPerPlayer updates before count-up runs.
+         await act(async () => {
+            vi.advanceTimersByTime(CARD_DELAY_MS * 2 + HOLD_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(
+               COLLECT_MS + BADGE_LINGER_MS + CLEAR_MS + 600
+            );
+         });
+
+         expect(screen.queryByText("Shot the Moon!")).not.toBeInTheDocument();
+         expect(screen.getByText("♥ 13")).toBeInTheDocument();
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("defers GameOverBlock until ShootTheMoonOverlay Continue on a trick-13 game-ending moon without double-counting +26", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         const startPlayers = [
+            { name: "You", score: 20 },
+            { name: "Alice", score: 80 },
+            { name: "Bob", score: 75 },
+            { name: "Carol", score: 90 },
+         ];
+         const finalPlayers = [
+            { name: "You", score: 20 },
+            { name: "Alice", score: 106 },
+            { name: "Bob", score: 101 },
+            { name: "Carol", score: 116 },
+         ];
+         const initialState = createMockGameState({
+            round: 4,
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: ["As"],
+            legal_plays: ["As"],
+            players: startPlayers,
+            current_trick: [null, null, null, null],
+         });
+         const gameOverState = createMockGameState({
+            round: 4,
+            phase: "playing",
+            whose_turn: null,
+            human_hand: [],
+            legal_plays: [],
+            players: finalPlayers,
+            current_trick: [],
+            game_over: true,
+            winner_index: 0,
+            round_just_ended: false,
+         });
+
+         mockGetGameState.mockResolvedValue({ ok: true, data: initialState });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+
+         // Play As and stream 4 tricks totaling 26 pts for player 0, ending on trick 13 with game_over.
+         fireEvent.click(screen.getByRole("button", { name: "Card A of s" }));
+         act(() => {
+            // Trick A: 15 pts (Qs + 2h + 3h)
+            socketMocks.onPlay?.({ player_index: 0, card: "As" });
+            socketMocks.onPlay?.({ player_index: 1, card: "Qs" });
+            socketMocks.onPlay?.({ player_index: 2, card: "2h" });
+            socketMocks.onPlay?.({ player_index: 3, card: "3h" });
+            socketMocks.onTrickComplete?.();
+            // Trick B: 4 pts (19 total)
+            socketMocks.onPlay?.({ player_index: 0, card: "Ah" });
+            socketMocks.onPlay?.({ player_index: 1, card: "4h" });
+            socketMocks.onPlay?.({ player_index: 2, card: "5h" });
+            socketMocks.onPlay?.({ player_index: 3, card: "6h" });
+            socketMocks.onTrickComplete?.();
+            // Trick C: 4 pts (23 total)
+            socketMocks.onPlay?.({ player_index: 0, card: "Kh" });
+            socketMocks.onPlay?.({ player_index: 1, card: "7h" });
+            socketMocks.onPlay?.({ player_index: 2, card: "8h" });
+            socketMocks.onPlay?.({ player_index: 3, card: "9h" });
+            socketMocks.onTrickComplete?.();
+            // Trick D (trick 13): 3 pts (26 total -> Shoot the Moon + game_over)
+            socketMocks.onPlay?.({ player_index: 0, card: "Qh" });
+            socketMocks.onPlay?.({ player_index: 1, card: "Th" });
+            socketMocks.onPlay?.({ player_index: 2, card: "Jh" });
+            socketMocks.onPlay?.({ player_index: 3, card: "3c" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onState?.(gameOverState);
+         });
+
+         // Drain all 4 tricks step-by-step so React effects run on each trickResult.
+         // Drain all 4 tricks, letting React commit trickResult on each trick.
+         // Trick A had 3 queued plays (As was shown immediately); B/C/D have 4 each.
+         for (const queuedPlays of [3, 4, 4, 4]) {
+            await act(async () => {
+               vi.advanceTimersByTime(CARD_DELAY_MS * queuedPlays + HOLD_MS);
+            });
+            await act(async () => {
+               vi.advanceTimersByTime(COLLECT_MS + BADGE_LINGER_MS + CLEAR_MS);
+            });
+         }
+
+         // ShootTheMoonOverlay is open and GameOverBlock MUST be deferred until Continue.
+         expect(screen.getByText("Shot the Moon!")).toBeInTheDocument();
+         expect(screen.queryByText("You won!")).not.toBeInTheDocument();
+
+         // Click Continue -> ShootTheMoonOverlay closes and GameOverBlock appears cleanly.
+         fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+         expect(screen.queryByText("Shot the Moon!")).not.toBeInTheDocument();
+         expect(screen.getByText("You won!")).toBeInTheDocument();
+
+         // Seat scores behind GameOverBlock must NOT double-count +26 (132/127/142).
+         expect(screen.queryByText("132")).not.toBeInTheDocument();
+         expect(screen.queryByText("127")).not.toBeInTheDocument();
+         expect(screen.queryByText("142")).not.toBeInTheDocument();
+         expect(screen.getAllByText("106").length).toBeGreaterThanOrEqual(2);
+         expect(screen.getAllByText("101").length).toBeGreaterThanOrEqual(2);
+         expect(screen.getAllByText("116").length).toBeGreaterThanOrEqual(2);
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("resets moonAdjustmentRef when an earlier-trick moon shot later ends the game on trick 13", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         const startPlayers = [
+            { name: "You", score: 20 },
+            { name: "Alice", score: 80 },
+            { name: "Bob", score: 75 },
+            { name: "Carol", score: 90 },
+         ];
+         const finalPlayers = [
+            { name: "You", score: 20 },
+            { name: "Alice", score: 106 },
+            { name: "Bob", score: 101 },
+            { name: "Carol", score: 116 },
+         ];
+         const initialState = createMockGameState({
+            round: 4,
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: ["As", "2d"],
+            legal_plays: ["As"],
+            players: startPlayers,
+            current_trick: [null, null, null, null],
+         });
+         const trick13ReadyState = createMockGameState({
+            round: 4,
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: ["2d"],
+            legal_plays: ["2d"],
+            players: startPlayers,
+            current_trick: [],
+            game_over: false,
+         });
+         const gameOverState = createMockGameState({
+            round: 4,
+            phase: "playing",
+            whose_turn: null,
+            human_hand: [],
+            legal_plays: [],
+            players: finalPlayers,
+            current_trick: [],
+            game_over: true,
+            winner_index: 0,
+            round_just_ended: false,
+         });
+
+         mockGetGameState.mockResolvedValue({ ok: true, data: initialState });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+
+         // Player 0 hits 26 points on trick 12 (before trick 13).
+         fireEvent.click(screen.getByRole("button", { name: "Card A of s" }));
+         act(() => {
+            socketMocks.onPlay?.({ player_index: 0, card: "As" });
+            socketMocks.onPlay?.({ player_index: 1, card: "Qs" });
+            socketMocks.onPlay?.({ player_index: 2, card: "2h" });
+            socketMocks.onPlay?.({ player_index: 3, card: "3h" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onPlay?.({ player_index: 0, card: "Ah" });
+            socketMocks.onPlay?.({ player_index: 1, card: "4h" });
+            socketMocks.onPlay?.({ player_index: 2, card: "5h" });
+            socketMocks.onPlay?.({ player_index: 3, card: "6h" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onPlay?.({ player_index: 0, card: "Kh" });
+            socketMocks.onPlay?.({ player_index: 1, card: "7h" });
+            socketMocks.onPlay?.({ player_index: 2, card: "8h" });
+            socketMocks.onPlay?.({ player_index: 3, card: "9h" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onPlay?.({ player_index: 0, card: "Qh" });
+            socketMocks.onPlay?.({ player_index: 1, card: "Th" });
+            socketMocks.onPlay?.({ player_index: 2, card: "Jh" });
+            socketMocks.onPlay?.({ player_index: 3, card: "3c" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onState?.(trick13ReadyState);
+         });
+
+         // Drain all 4 tricks, letting React commit trickResult on each trick.
+         // Trick A had 3 queued plays (As was shown immediately); B/C/D have 4 each.
+         for (const queuedPlays of [3, 4, 4, 4]) {
+            await act(async () => {
+               vi.advanceTimersByTime(CARD_DELAY_MS * queuedPlays + HOLD_MS);
+            });
+            await act(async () => {
+               vi.advanceTimersByTime(COLLECT_MS + BADGE_LINGER_MS + CLEAR_MS);
+            });
+         }
+
+         // Click Continue on mid-round moon -> sets moonAdjustmentRef = [0, 26, 26, 26].
+         expect(screen.getByText("Shot the Moon!")).toBeInTheDocument();
+         fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+         expect(screen.queryByText("Shot the Moon!")).not.toBeInTheDocument();
+
+         // Play trick 13 (0 points) -> server ends game with already-scored players [20, 106, 101, 116].
+         fireEvent.click(screen.getByRole("button", { name: "Card 2 of d" }));
+         act(() => {
+            socketMocks.onPlay?.({ player_index: 0, card: "2d" });
+            socketMocks.onPlay?.({ player_index: 1, card: "3d" });
+            socketMocks.onPlay?.({ player_index: 2, card: "4d" });
+            socketMocks.onPlay?.({ player_index: 3, card: "5d" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onState?.(gameOverState);
+         });
+
+         await act(async () => {
+            vi.advanceTimersByTime(
+               CARD_DELAY_MS * 3 + HOLD_MS + COLLECT_MS + CLEAR_MS + 100
+            );
+         });
+
+         expect(screen.getByText("You won!")).toBeInTheDocument();
+         // Seat scores behind GameOverBlock must NOT add +26 on top of final scores.
+         expect(screen.queryByText("132")).not.toBeInTheDocument();
+         expect(screen.queryByText("127")).not.toBeInTheDocument();
+         expect(screen.queryByText("142")).not.toBeInTheDocument();
+         expect(screen.getAllByText("106").length).toBeGreaterThanOrEqual(2);
+         expect(screen.getAllByText("101").length).toBeGreaterThanOrEqual(2);
+         expect(screen.getAllByText("116").length).toBeGreaterThanOrEqual(2);
       } finally {
          vi.useRealTimers();
       }
