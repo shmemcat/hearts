@@ -399,6 +399,26 @@ def register_lobby_socket(socketio, app):
                 namespace="/lobby",
             )
             return
+        if lobby.status != "waiting":
+            emit(
+                "error",
+                {
+                    "message": (
+                        "Game has already started"
+                        if lobby.status == "playing"
+                        else "Lobby is no longer waiting"
+                    )
+                },
+                namespace="/lobby",
+            )
+            return
+        if player_token not in lobby.player_tokens:
+            emit(
+                "error",
+                {"message": "Not seated in this lobby"},
+                namespace="/lobby",
+            )
+            return
 
         raw_difficulty = (
             data.get("difficulty") if isinstance(data, dict) else "easy"
@@ -423,6 +443,8 @@ def register_lobby_socket(socketio, app):
                         ensure_capacity(open_games(key), player=seat.name)
             if lobby.previous_game_id:
                 host = lobby.seats[lobby.player_tokens[player_token]]
+                if host is None:
+                    raise ValueError("Not seated in this lobby")
                 check_creation(f"account:{host.user_id}" if host.user_id else host.guest_key or player_token)
             game_id = start_game(code, difficulty)
         except ValueError as e:

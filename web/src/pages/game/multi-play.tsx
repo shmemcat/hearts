@@ -136,6 +136,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       setLeaveError(null);
       try {
          if (lobbyCode && playerToken) await leaveLobby(lobbyCode, playerToken);
+         leftLobbyRef.current = true;
          localStorage.removeItem(MP_TOKEN_KEY(gameId));
          localStorage.removeItem(MP_SEAT_KEY(gameId));
          localStorage.removeItem(MP_LOBBY_KEY(gameId));
@@ -218,7 +219,14 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
    concededRef.current = conceded;
    const terminatedRef = useRef(terminated);
    terminatedRef.current = terminated;
-   const pendingRoundEndRef = useRef<GameState | null>(null);
+   const playerTokenRef = useRef(playerToken);
+   playerTokenRef.current = playerToken;
+   const lobbyCodeRef = useRef(lobbyCode);
+   lobbyCodeRef.current = lobbyCode;
+   const leftLobbyRef = useRef(false);
+   const pendingRoundEndsRef = useRef<
+      { preEvents: QueueItem[]; roundEndState: GameState }[]
+   >([]);
    const visualHoldRef = useRef(false);
    visualHoldRef.current = !!(
       roundBanner ||
@@ -237,7 +245,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       roundSummary ||
       roundEndHold ||
       shootTheMoon ||
-      pendingRoundEndRef.current
+      pendingRoundEndsRef.current.length > 0
    );
    const passTransitionRef = useRef(passTransition);
    passTransitionRef.current = passTransition;
@@ -248,7 +256,6 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       card: string;
    } | null>(null);
    const eventBufferRef = useRef<QueueItem[]>([]);
-   const preRoundEndBufferRef = useRef<QueueItem[]>([]);
 
    const clearPassTimers = useCallback(() => {
       for (const t of passTimersRef.current) {
@@ -277,18 +284,28 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
 
    // ── Play queue (animation) ────────────────────────────────────────
    const applyPendingState = useCallback(() => {
-      let pending: GameState | null = pendingRoundEndRef.current;
-      if (pending) {
-         pendingRoundEndRef.current = null;
+      const nextRoundEnd = pendingRoundEndsRef.current[0];
+      let pending: GameState | null = null;
+      if (nextRoundEnd) {
+         if (visualHoldRef.current || passTransitionRef.current) {
+            return;
+         }
+         if (nextRoundEnd.preEvents.length > 0) {
+            const preEvents = nextRoundEnd.preEvents.splice(0);
+            for (const item of preEvents) {
+               enqueueRef.current(item);
+            }
+            return;
+         }
+         if (moonOverlayActiveRef.current) {
+            return;
+         }
+         pendingRoundEndsRef.current.shift();
+         pending = nextRoundEnd.roundEndState;
       } else {
          pending = pendingStateRef.current;
          if (!pending) return;
          pendingStateRef.current = null;
-      }
-
-      if (pending.round_just_ended && moonOverlayActiveRef.current) {
-         pendingRoundEndRef.current = pending;
-         return;
       }
 
       if (pending.round_just_ended) {
@@ -459,7 +476,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          pending.phase === "playing" &&
          Array.isArray(pending.current_trick) &&
          eventBufferRef.current.length === 0 &&
-         preRoundEndBufferRef.current.length === 0
+         pendingRoundEndsRef.current.length === 0
       ) {
          const { slots, plays } = buildTrickSlots(pending.current_trick);
          setSlotsRef.current(slots, plays);
@@ -491,6 +508,8 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
    resetRef.current = reset;
    const setSlotsRef = useRef(setSlots);
    setSlotsRef.current = setSlots;
+   const enqueueRef = useRef(enqueue);
+   enqueueRef.current = enqueue;
 
    // Keep the final-trick hint after the collection animation clears its cards.
    const myHandEmpty = (state?.my_hand ?? state?.human_hand ?? []).length === 0;
@@ -532,6 +551,20 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          playInFlightRef.current = false;
          optimisticPlayRef.current = null;
          setError(null);
+         const seat = mySeatRef.current;
+         if (
+            !isSpectator &&
+            !concededRef.current &&
+            seat !== null &&
+            data.my_seat === null &&
+            data.players[seat]?.conceded === true
+         ) {
+            concededRef.current = true;
+            setConceded(true);
+            setConcedeModalOpen(false);
+            localStorage.removeItem(MP_TOKEN_KEY(gameId));
+            localStorage.removeItem(MP_SEAT_KEY(gameId));
+         }
          if (data.host_seat !== undefined) {
             setHostSeatOverride(null);
          }
@@ -552,23 +585,29 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
             return;
          }
          if (data.round_just_ended) {
-            const existingRoundEnd = pendingRoundEndRef.current;
-            if (!existingRoundEnd) {
-               if (eventBufferRef.current.length > 0) {
-                  preRoundEndBufferRef.current.push(...eventBufferRef.current);
-                  eventBufferRef.current = [];
+            if (roundEndStateRef.current?.round === data.round) {
+               roundEndStateRef.current = data;
+            } else {
+               const existing = pendingRoundEndsRef.current.find(
+                  (entry) => entry.roundEndState.round === data.round
+               );
+               if (existing) {
+                  existing.roundEndState = data;
+               } else {
+                  pendingRoundEndsRef.current.push({
+                     preEvents: eventBufferRef.current.splice(0),
+                     roundEndState: data,
+                  });
                }
-            } else if (data.round > existingRoundEnd.round) {
-               preRoundEndBufferRef.current = eventBufferRef.current;
-               eventBufferRef.current = [];
             }
-            pendingRoundEndRef.current = data;
             animationHoldRef.current = true;
+            const head = pendingRoundEndsRef.current[0];
             if (
+               head &&
                !isActive() &&
                !visualHoldRef.current &&
                !passTransitionRef.current &&
-               preRoundEndBufferRef.current.length === 0
+               head.preEvents.length === 0
             ) {
                applyPendingRef.current();
             }
@@ -589,7 +628,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
                !isActive() &&
                !animationHoldRef.current &&
                eventBufferRef.current.length === 0 &&
-               preRoundEndBufferRef.current.length === 0
+               pendingRoundEndsRef.current.length === 0
             ) {
                applyPendingRef.current();
             }
@@ -630,17 +669,20 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
 
       const unsubConceded = onMultiPlayerConceded((data) => {
          const seat = mySeatRef.current;
-         if (
-            seat !== null &&
-            data.seat_index === seat &&
-            data.reason === "idle"
-         ) {
+         if (seat !== null && data.seat_index === seat) {
+            concededRef.current = true;
             setConceded(true);
-            setIdleKicked(true);
-            // Don't remove localStorage here -- playerToken is a dependency
-            // of the connect effect, so changing it would trigger a socket
-            // reconnect and drop the game_terminated event that follows.
-            // The game_terminated handler handles localStorage cleanup.
+            setConcedeModalOpen(false);
+            if (data.reason === "idle") {
+               setIdleKicked(true);
+               // Don't remove localStorage here -- playerToken is a dependency
+               // of the connect effect, so changing it would trigger a socket
+               // reconnect and drop the game_terminated event that follows.
+               // The game_terminated handler handles localStorage cleanup.
+            } else {
+               localStorage.removeItem(MP_TOKEN_KEY(gameId));
+               localStorage.removeItem(MP_SEAT_KEY(gameId));
+            }
          }
       });
 
@@ -676,13 +718,20 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
             !isActive() &&
             !animationHoldRef.current &&
             eventBufferRef.current.length === 0 &&
-            preRoundEndBufferRef.current.length === 0
+            pendingRoundEndsRef.current.length === 0
          ) {
             applyPendingRef.current();
          }
-         const token = localStorage.getItem(MP_TOKEN_KEY(gameId));
-         const lobby = localStorage.getItem(MP_LOBBY_KEY(gameId));
-         if (token && lobby) {
+         const token = playerTokenRef.current;
+         const lobby = lobbyCodeRef.current;
+         if (
+            token &&
+            lobby &&
+            !concededRef.current &&
+            !terminatedRef.current &&
+            !leftLobbyRef.current &&
+            !isSpectator
+         ) {
             localStorage.setItem(LOBBY_TOKEN_KEY(lobby), token);
          }
          // Token cleanup is handled by the statsCleanup effect so we
@@ -792,6 +841,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       navigate,
       playerToken,
       lobbyCode,
+      isSpectator,
    ]);
 
    // ── Watchdog: nudge server if game appears stuck ──────────────────
@@ -835,11 +885,11 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       )
          return;
 
-      if (pendingRoundEndRef.current) {
-         const preRoundEnd = preRoundEndBufferRef.current;
-         if (preRoundEnd.length > 0) {
-            preRoundEndBufferRef.current = [];
-            for (const item of preRoundEnd) {
+      const nextRoundEnd = pendingRoundEndsRef.current[0];
+      if (nextRoundEnd) {
+         if (nextRoundEnd.preEvents.length > 0) {
+            const preEvents = nextRoundEnd.preEvents.splice(0);
+            for (const item of preEvents) {
                enqueue(item);
             }
          }
@@ -882,9 +932,8 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          // unless trick plays are already buffered and must animate first.
          if (
             !passedCardsRef.current &&
-            !pendingRoundEndRef.current &&
+            pendingRoundEndsRef.current.length === 0 &&
             eventBufferRef.current.length === 0 &&
-            preRoundEndBufferRef.current.length === 0 &&
             !isActive()
          ) {
             applyPendingRef.current();
@@ -1098,10 +1147,31 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       if (!state?.game_over || !gameId) return;
       const needsRecording = !!jwtToken && mySeat !== null && !conceded;
       if (needsRecording && !statsFinished) return;
+      if (
+         lobbyCode &&
+         playerToken &&
+         !conceded &&
+         !terminated &&
+         !leftLobbyRef.current &&
+         !isSpectator
+      ) {
+         localStorage.setItem(LOBBY_TOKEN_KEY(lobbyCode), playerToken);
+      }
       localStorage.removeItem(MP_TOKEN_KEY(gameId));
       localStorage.removeItem(MP_SEAT_KEY(gameId));
       localStorage.removeItem(MP_LOBBY_KEY(gameId));
-   }, [state?.game_over, statsFinished, gameId, jwtToken, mySeat, conceded]);
+   }, [
+      state?.game_over,
+      statsFinished,
+      gameId,
+      jwtToken,
+      mySeat,
+      conceded,
+      terminated,
+      lobbyCode,
+      playerToken,
+      isSpectator,
+   ]);
 
    useEffect(() => {
       if (
@@ -1129,7 +1199,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       !roundSummary &&
       !roundEndHold &&
       !shootTheMoon &&
-      !pendingRoundEndRef.current &&
+      pendingRoundEndsRef.current.length === 0 &&
       !terminated &&
       (nudgePhase === "passing"
          ? !passSubmitted
@@ -1315,7 +1385,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
             busy ||
             isActive() ||
             eventBufferRef.current.length > 0 ||
-            preRoundEndBufferRef.current.length > 0
+            pendingRoundEndsRef.current.length > 0
          )
             return;
          setPremoveCard(null);
@@ -1389,7 +1459,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          busy ||
          isActive() ||
          eventBufferRef.current.length > 0 ||
-         preRoundEndBufferRef.current.length > 0
+         pendingRoundEndsRef.current.length > 0
       )
          return;
 

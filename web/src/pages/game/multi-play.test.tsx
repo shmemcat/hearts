@@ -23,6 +23,9 @@ const mocks = vi.hoisted(() => ({
    play: null as ((data: PlayEvent) => void) | null,
    trick: null as (() => void) | null,
    again: null as ((data: GameStartedEvent) => void) | null,
+   playerConceded: null as
+      | ((data: { seat_index: number; name: string; reason?: string }) => void)
+      | null,
    terminated: null as (() => void) | null,
    gameOver: null as ((data: GameState) => void) | null,
    error: null as ((msg: string) => void) | null,
@@ -43,6 +46,8 @@ const mocks = vi.hoisted(() => ({
    sendConcede: vi.fn(),
    sendRequestState: vi.fn(),
    leave: vi.fn(),
+   recordGameStats: vi.fn(),
+   unlockAchievement: vi.fn(),
 }));
 
 vi.mock("@/lib/multiplayerSocket", () => ({
@@ -69,7 +74,10 @@ vi.mock("@/lib/multiplayerSocket", () => ({
       return vi.fn();
    },
    onPassReceived: vi.fn(() => vi.fn()),
-   onPlayerConceded: vi.fn(() => vi.fn()),
+   onPlayerConceded: (cb: typeof mocks.playerConceded) => {
+      mocks.playerConceded = cb;
+      return vi.fn();
+   },
    onIdleWarning: vi.fn(() => vi.fn()),
    onGameTerminated: (cb: typeof mocks.terminated) => {
       mocks.terminated = cb;
@@ -97,6 +105,10 @@ vi.mock("@/context/AuthContext", () => ({
    useAuth: () => mocks.auth,
 }));
 vi.mock("@/lib/lobbySocket", () => ({ leaveLobby: mocks.leave }));
+vi.mock("@/lib/gameApi", () => ({
+   recordGameStats: mocks.recordGameStats,
+   unlockAchievement: mocks.unlockAchievement,
+}));
 vi.mock("@/context/SoundContext", () => ({
    useSound: () => ({ play: mocks.sound }),
 }));
@@ -201,6 +213,18 @@ beforeEach(() => {
    mocks.sendRequestState.mockReset();
    mocks.leave.mockReset();
    mocks.leave.mockResolvedValue(undefined);
+   mocks.recordGameStats.mockReset();
+   mocks.recordGameStats.mockResolvedValue({
+      ok: true,
+      data: { newly_unlocked: [] },
+   });
+   mocks.unlockAchievement.mockReset();
+   mocks.unlockAchievement.mockResolvedValue({
+      ok: true,
+      newly_unlocked: [],
+   });
+   mocks.playerConceded = null;
+   localStorage.clear();
    localStorage.setItem("hearts_mp_token_first", "player-token");
    localStorage.setItem("hearts_mp_seat_first", "1");
    localStorage.setItem("hearts_mp_lobby_first", "ABCDEF");
@@ -1253,4 +1277,339 @@ it("preserves later-round game_over state when continuing RoundSummaryOverlay ac
    tick(CLEAR_MS);
    expect(screen.getByText("Alice won!")).toBeInTheDocument();
    expect(screen.getByText("105")).toBeInTheDocument();
+});
+
+it("transitions live tab to conceded on cross-tab REST concede without idle message, pass UI, Play Again, or stats", () => {
+   mocks.auth = {
+      token: "cards-session",
+      user: { id: "42", email: "alice@example.com" },
+      status: "authenticated",
+   };
+   localStorage.setItem("hearts_mp_seat_first", "0");
+   start({
+      my_seat: 0,
+      is_host: true,
+      host_seat: 0,
+      whose_turn: 0,
+      my_hand: ["2c", "5d", "Js"],
+      human_hand: ["2c", "5d", "Js"],
+      legal_plays: ["2c"],
+   });
+
+   expect(
+      screen.getByRole("button", { name: "Concede game" })
+   ).toBeInTheDocument();
+
+   // Another tab concedes via REST -> live tab receives player_conceded(reason="conceded") + spectator state.
+   act(() =>
+      mocks.playerConceded?.({
+         seat_index: 0,
+         name: "Alice",
+         reason: "conceded",
+      })
+   );
+   emitState({
+      phase: "passing",
+      pass_direction: "left",
+      my_seat: null,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      players: [
+         { name: "Alice (Bot)", score: 0, card_count: 13, conceded: true },
+         { name: "Bob", score: 0, card_count: 13, conceded: false },
+         { name: "Carol", score: 0, card_count: 13, conceded: false },
+         { name: "Dave", score: 0, card_count: 13, conceded: false },
+      ],
+   });
+
+   expect(screen.getByText(/spectating after conceding/i)).toBeInTheDocument();
+   expect(
+      screen.queryByText(/removed for inactivity/i)
+   ).not.toBeInTheDocument();
+   expect(
+      screen.queryByRole("button", { name: "Concede game" })
+   ).not.toBeInTheDocument();
+   expect(
+      screen.queryByRole("button", { name: /submit pass/i })
+   ).not.toBeInTheDocument();
+   expect(localStorage.getItem("hearts_mp_token_first")).toBeNull();
+   expect(localStorage.getItem("hearts_mp_seat_first")).toBeNull();
+
+   // When game eventually ends, Play Again / Waiting for Host are hidden and stats/achievements are skipped.
+   const overState = createMockGameState({
+      game_over: true,
+      winner_index: 1,
+      my_seat: null,
+      host_seat: 1,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      players: [
+         { name: "Alice (Bot)", score: 104, card_count: 0, conceded: true },
+         { name: "Bob", score: 20, card_count: 0, conceded: false },
+         { name: "Carol", score: 40, card_count: 0, conceded: false },
+         { name: "Dave", score: 50, card_count: 0, conceded: false },
+      ],
+   });
+   act(() => {
+      mocks.state?.(overState);
+      mocks.gameOver?.(overState);
+   });
+
+   expect(
+      screen.queryByRole("button", { name: "Play Again" })
+   ).not.toBeInTheDocument();
+   expect(
+      screen.queryByRole("button", { name: "Waiting for Host..." })
+   ).not.toBeInTheDocument();
+   expect(localStorage.getItem("hearts_lobby_token_ABCDEF")).toBeNull();
+   expect(mocks.unlockAchievement).not.toHaveBeenCalled();
+   expect(mocks.recordGameStats).not.toHaveBeenCalled();
+});
+
+it("transitions live tab to conceded when spectator state with players[seat].conceded arrives without player_conceded", () => {
+   start({
+      my_seat: 1,
+      whose_turn: 1,
+      my_hand: ["2c", "5d"],
+      human_hand: ["2c", "5d"],
+      legal_plays: ["2c"],
+   });
+
+   emitState({
+      phase: "passing",
+      pass_direction: "right",
+      my_seat: null,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      players: [
+         { name: "Alice", score: 0, card_count: 13, conceded: false },
+         { name: "Bob (Bot)", score: 0, card_count: 13, conceded: true },
+         { name: "Carol", score: 0, card_count: 13, conceded: false },
+         { name: "Dave", score: 0, card_count: 13, conceded: false },
+      ],
+   });
+
+   expect(screen.getByText(/spectating after conceding/i)).toBeInTheDocument();
+   expect(
+      screen.queryByRole("button", { name: "Concede game" })
+   ).not.toBeInTheDocument();
+   expect(
+      screen.queryByRole("button", { name: /submit pass/i })
+   ).not.toBeInTheDocument();
+   expect(localStorage.getItem("hearts_mp_token_first")).toBeNull();
+   expect(localStorage.getItem("hearts_mp_seat_first")).toBeNull();
+});
+
+it("queues multiple round_just_ended states in order with accurate per-round deltas and moon detection", () => {
+   localStorage.removeItem("hearts_mp_token_first");
+   localStorage.removeItem("hearts_mp_seat_first");
+   start({
+      round: 1,
+      my_seat: null,
+      whose_turn: 0,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      players: [
+         { name: "Alice", score: 0, card_count: 1 },
+         { name: "Bob", score: 0, card_count: 1 },
+         { name: "Carol", score: 0, card_count: 1 },
+         { name: "Dave", score: 0, card_count: 1 },
+      ],
+   });
+
+   // Round 1 completes -> Round 1 Complete overlay opens.
+   emitState({
+      round: 2,
+      round_just_ended: true,
+      phase: "passing",
+      pass_direction: "right",
+      my_seat: null,
+      whose_turn: null,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      players: [
+         { name: "Alice", score: 10, card_count: 13 },
+         { name: "Bob", score: 6, card_count: 13 },
+         { name: "Carol", score: 4, card_count: 13 },
+         { name: "Dave", score: 6, card_count: 13 },
+      ],
+   });
+   tick(BADGE_LINGER_MS);
+   expect(screen.getByText(/Round 1 Complete/i)).toBeInTheDocument();
+
+   // While Round 1 Complete is open, Round 2 finishes (deltas: +6, +10, +6, +4).
+   act(() => {
+      mocks.play?.({ player_index: 2, card: "Ac" });
+      mocks.play?.({ player_index: 3, card: "Qs" });
+      mocks.play?.({ player_index: 0, card: "2h" });
+      mocks.play?.({ player_index: 1, card: "3h" });
+      mocks.trick?.();
+   });
+   const round3State = {
+      round: 3,
+      round_just_ended: true,
+      phase: "passing" as const,
+      pass_direction: "across" as const,
+      my_seat: null,
+      whose_turn: null as unknown as number,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      players: [
+         { name: "Alice", score: 16, card_count: 13 },
+         { name: "Bob", score: 16, card_count: 13 },
+         { name: "Carol", score: 10, card_count: 13 },
+         { name: "Dave", score: 10, card_count: 13 },
+      ],
+   };
+   emitState(round3State);
+   // Duplicate round_just_ended for round 3 must be deduplicated, not queued twice.
+   emitState(round3State);
+
+   // Still while Round 1 Complete is open, Round 3 finishes with Alice shooting the moon (deltas: 0, +26, +26, +26).
+   act(() => {
+      mocks.play?.({ player_index: 0, card: "2c" });
+      mocks.play?.({ player_index: 1, card: "4c" });
+      mocks.play?.({ player_index: 2, card: "Qh" });
+      mocks.play?.({ player_index: 3, card: "Kh" });
+      mocks.trick?.();
+   });
+   emitState({
+      round: 4,
+      round_just_ended: true,
+      phase: "playing",
+      pass_direction: "none",
+      my_seat: null,
+      whose_turn: 0,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      players: [
+         { name: "Alice", score: 16, card_count: 13 },
+         { name: "Bob", score: 42, card_count: 13 },
+         { name: "Carol", score: 36, card_count: 13 },
+         { name: "Dave", score: 36, card_count: 13 },
+      ],
+   });
+
+   // Still while Round 1 Complete is open, Round 4 ends the game.
+   const finalState = createMockGameState({
+      round: 4,
+      round_just_ended: false,
+      game_over: true,
+      winner_index: 0,
+      phase: "playing",
+      pass_direction: "none",
+      my_seat: null,
+      whose_turn: null as unknown as number,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      players: [
+         { name: "Alice", score: 20, card_count: 0 },
+         { name: "Bob", score: 104, card_count: 0 },
+         { name: "Carol", score: 48, card_count: 0 },
+         { name: "Dave", score: 46, card_count: 0 },
+      ],
+   });
+   act(() => {
+      mocks.state?.(finalState);
+      mocks.gameOver?.(finalState);
+   });
+
+   // 1. Continue Round 1 Complete -> Round 2 animates -> Round 2 Complete shows exact single-round deltas (+6, +10, +6, +4).
+   fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+   tick(ROUND_BANNER_MS);
+   tick(DEAL_HAND_MS);
+   for (let i = 0; i < 4; i++) tick(CARD_DELAY_MS);
+   tick(HOLD_MS);
+   tick(COLLECT_MS);
+   tick(BADGE_LINGER_MS);
+   tick(CLEAR_MS);
+   tick(BADGE_LINGER_MS);
+   expect(screen.getByText(/Round 2 Complete/i)).toBeInTheDocument();
+   expect(screen.getByText("+10")).toBeInTheDocument();
+   expect(screen.getByText("+4")).toBeInTheDocument();
+   expect(screen.queryByText("+36")).not.toBeInTheDocument();
+   expect(screen.queryByText("+26")).not.toBeInTheDocument();
+
+   // 2. Continue Round 2 Complete -> Round 3 animates -> ShootTheMoonOverlay opens for Alice, then Round 3 Complete.
+   fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+   tick(ROUND_BANNER_MS);
+   tick(DEAL_HAND_MS);
+   for (let i = 0; i < 4; i++) tick(CARD_DELAY_MS);
+   tick(HOLD_MS);
+   tick(COLLECT_MS);
+   tick(BADGE_LINGER_MS);
+   tick(CLEAR_MS);
+   tick(BADGE_LINGER_MS);
+   expect(screen.getByText(/shot the moon/i)).toBeInTheDocument();
+   fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+   expect(screen.getByText(/Round 3 Complete/i)).toBeInTheDocument();
+   expect(screen.getAllByText("+26")).toHaveLength(3);
+
+   // 3. Continue Round 3 Complete -> Round 4 banner + no-pass hold finish -> GameOverBlock renders.
+   fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+   tick(ROUND_BANNER_MS);
+   tick(NO_PASS_HOLD_MS);
+   expect(screen.getByText("Alice won!")).toBeInTheDocument();
+   expect(screen.getByText("104")).toBeInTheDocument();
+});
+
+it("persists LOBBY_TOKEN_KEY for a guest even when state(game_over) runs cleanup before game_over event", () => {
+   localStorage.setItem("hearts_mp_token_first", "host-token");
+   localStorage.setItem("hearts_mp_seat_first", "0");
+   localStorage.setItem("hearts_mp_lobby_first", "ABCDEF");
+   localStorage.removeItem("hearts_lobby_token_ABCDEF");
+
+   start({
+      my_seat: 0,
+      is_host: true,
+      host_seat: 0,
+      whose_turn: 0,
+      my_hand: ["2c"],
+      human_hand: ["2c"],
+      legal_plays: ["2c"],
+   });
+
+   // state(game_over: true) arrives first while idle -> guest cleanup immediately deletes MP_* keys.
+   emitState({
+      game_over: true,
+      winner_index: 0,
+      my_seat: 0,
+      is_host: true,
+      host_seat: 0,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+   });
+
+   expect(localStorage.getItem("hearts_mp_token_first")).toBeNull();
+   expect(localStorage.getItem("hearts_mp_lobby_first")).toBeNull();
+   expect(localStorage.getItem("hearts_lobby_token_ABCDEF")).toBe("host-token");
+
+   // Even if game_over arrives on a later tick after MP_* keys are gone, onMultiGameOver still uses in-memory refs.
+   localStorage.removeItem("hearts_lobby_token_ABCDEF");
+   act(() =>
+      mocks.gameOver?.(
+         createMockGameState({
+            game_over: true,
+            winner_index: 0,
+            my_seat: null,
+            host_seat: 0,
+            my_hand: [],
+            human_hand: [],
+         })
+      )
+   );
+
+   expect(localStorage.getItem("hearts_lobby_token_ABCDEF")).toBe("host-token");
+   expect(
+      screen.getByRole("button", { name: "Play Again" })
+   ).toBeInTheDocument();
 });

@@ -509,3 +509,41 @@ def test_leave_while_playing_emits_error_and_preserves_lobby_state(
     assert lobby.player_tokens == {host_token: 0, guest_token: 1}
     assert lobby.seats[0] is not None and lobby.seats[0].player_token == host_token
     assert lobby.seats[1] is not None and lobby.seats[1].player_token == guest_token
+
+
+def test_start_game_from_second_socket_after_sole_host_leaves_post_game_lobby_emits_error(
+    lobby_sockets, monkeypatch
+):
+    from hearts_server import lobby_socket
+
+    games = []
+    monkeypatch.setattr(
+        lobby_socket, "create_multiplayer_game", lambda *args: games.append(args)
+    )
+    connect, _ = lobby_sockets
+    lobby = create_lobby("Host")
+    lobby.previous_game_id = "prev-game-123"
+    host_token = lobby.host_token
+
+    host1 = connect(lobby, host_token)
+    host2 = connect(lobby, host_token)
+    host1.get_received("/lobby")
+    host2.get_received("/lobby")
+
+    # Sole host leaves on socket 1 -> lobby finishes, player_tokens is emptied, host_token remains set.
+    host1.emit("leave", namespace="/lobby")
+    assert lobby.status == "finished"
+    assert host_token not in lobby.player_tokens
+    assert received(host2, "lobby_closed") == [{}]
+
+    # Socket 2 still mapped to (code, host_token) emits start_game -> emits error cleanly instead of KeyError.
+    host2.emit("start_game", {"difficulty": "easy"}, namespace="/lobby")
+    assert received(host2, "error") == [{"message": "Lobby is no longer waiting"}]
+    assert lobby.status == "finished"
+    assert not games
+
+    # Also guard if lobby is waiting while host_token is no longer seated in player_tokens.
+    lobby.status = "waiting"
+    host2.emit("start_game", {"difficulty": "easy"}, namespace="/lobby")
+    assert received(host2, "error") == [{"message": "Not seated in this lobby"}]
+    assert not games

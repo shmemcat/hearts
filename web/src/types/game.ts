@@ -11,6 +11,7 @@ export type GamePlayer = {
    card_count: number;
    icon?: string;
    host?: boolean;
+   conceded?: boolean;
 };
 
 export type CurrentTrickSlot = {
