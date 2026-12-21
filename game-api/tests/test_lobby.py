@@ -102,16 +102,65 @@ class TestJoinLobby:
 
     def test_seat_preference_raises_for_taken_seat(self):
         lobby = create_lobby("Host")
+        with pytest.raises(ValueError, match="Seat is already taken"):
+            join_lobby(lobby.code, "Alice", seat_preference=0)
         join_lobby(lobby.code, "Alice", seat_preference=2)
         with pytest.raises(ValueError, match="already taken"):
             join_lobby(lobby.code, "Bob", seat_preference=2)
 
     def test_seat_preference_raises_for_invalid_number(self):
         lobby = create_lobby("Host")
-        with pytest.raises(ValueError, match="Invalid seat"):
-            join_lobby(lobby.code, "Alice", seat_preference=0)
-        with pytest.raises(ValueError, match="Invalid seat"):
-            join_lobby(lobby.code, "Bob", seat_preference=5)
+        with pytest.raises(ValueError, match="Invalid seat number"):
+            join_lobby(lobby.code, "Alice", seat_preference=-1)
+        with pytest.raises(ValueError, match="Invalid seat number"):
+            join_lobby(lobby.code, "Bob", seat_preference=4)
+        with pytest.raises(ValueError, match="Invalid seat number"):
+            join_lobby(lobby.code, "Carol", seat_preference=5)
+
+    def test_seat_preference_zero_claims_empty_seat_after_host_leaves(self):
+        lobby = create_lobby("Host")
+        _, successor_token = join_lobby(lobby.code, "Alice", seat_preference=1)
+        leave_lobby(lobby.code, lobby.host_token)
+        assert lobby.seats[0] is None
+        assert lobby.host_token == successor_token
+
+        idx, bob_token = join_lobby(lobby.code, "Bob", seat_preference=0)
+        assert idx == 0
+        assert lobby.seats[0] is not None
+        assert lobby.seats[0].name == "Bob"
+        assert lobby.player_tokens[bob_token] == 0
+        assert lobby.host_token == successor_token
+
+    def test_auto_assign_claims_empty_seat_zero_when_other_seats_full(self):
+        lobby = create_lobby("Host")
+        _, a_token = join_lobby(lobby.code, "A")
+        join_lobby(lobby.code, "B")
+        join_lobby(lobby.code, "C")
+        leave_lobby(lobby.code, lobby.host_token)
+        assert lobby.seats[0] is None
+        assert lobby.host_token == a_token
+
+        idx, d_token = join_lobby(lobby.code, "D")
+        assert idx == 0
+        assert lobby.seats[0] is not None
+        assert lobby.seats[0].name == "D"
+        assert lobby.player_tokens[d_token] == 0
+
+    def test_auto_assign_replaces_ai_in_seat_zero_when_other_seats_human(self):
+        from hearts_server.lobby import Seat
+
+        lobby = create_lobby("Host")
+        join_lobby(lobby.code, "A")
+        join_lobby(lobby.code, "B")
+        join_lobby(lobby.code, "C")
+        leave_lobby(lobby.code, lobby.host_token)
+        lobby.seats[0] = Seat(name="Bot 1", is_ai=True, icon="robot")
+
+        idx, _ = join_lobby(lobby.code, "D")
+        assert idx == 0
+        assert lobby.seats[0] is not None
+        assert not lobby.seats[0].is_ai
+        assert lobby.seats[0].name == "D"
 
     def test_raises_for_nonexistent_lobby(self):
         with pytest.raises(ValueError, match="not found"):

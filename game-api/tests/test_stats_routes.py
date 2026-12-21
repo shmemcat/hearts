@@ -169,3 +169,123 @@ class TestRecordGame:
         payload = r.get_json()
         assert payload["stats"]["biggest_loser"] is True
         assert "biggest_loser" in payload["newly_unlocked"]
+
+    def test_replay_with_varying_utc_offset_cannot_farm_calendar_badges(
+        self, auth_client
+    ):
+        import json
+        from dataclasses import replace
+        from datetime import datetime
+        from hearts_server import game_routes
+        from hearts_server.extensions import db
+        from hearts_server.models import ActiveGame
+
+        _, token = _create_user_and_token(auth_client)
+        headers = auth_headers(token)
+        # Start solo game without utc_offset_minutes (runner.utc_offset_minutes is None).
+        game_id = auth_client.post("/games/start", json={}, headers=headers).json[
+            "game_id"
+        ]
+        runner = game_routes._get_runner(game_id)
+        runner._state = replace(
+            runner.state, game_over=True, scores=(20, 40, 60, 100), winner_index=0
+        )
+        game_routes._save_to_db(game_id, runner)
+        row = ActiveGame.query.filter_by(game_id=game_id).one()
+        # 2025-12-31 19:00 UTC:
+        #   offset=420 (UTC-7) -> 2025-12-31 12:00 (no badges)
+        #   offset=-360 (UTC+6) -> 2026-01-01 01:00 (new_year + night_owl)
+        #   offset=-660 (UTC+11) -> 2026-01-01 06:00 (new_year + early_bird)
+        row.created_at = datetime(2025, 12, 31, 19, 0)
+        db.session.commit()
+
+        first = auth_client.post(
+            "/stats/record",
+            headers=headers,
+            json={"game_id": game_id, "final_score": 20, "won": True, "utc_offset_minutes": 420},
+        )
+        assert first.status_code == 200
+        first_json = first.get_json()
+        assert not (
+            {"night_owl", "early_bird", "new_year"}
+            & set(first_json["newly_unlocked"])
+        )
+        assert first_json["stats"]["night_owl"] is False
+        assert first_json["stats"]["early_bird"] is False
+        assert first_json["stats"]["new_year"] is False
+        # Resolved offset is persisted in the completion receipt.
+        saved_receipt = json.loads(
+            ActiveGame.query.filter_by(game_id=game_id).one().state_json
+        )
+        assert saved_receipt["utc_offset_minutes"] == 420
+
+        # Replaying with offsets across [-840, 720] must never unlock additional calendar badges.
+        for spoof_offset in (-840, -660, -360, 0, 720):
+            replay = auth_client.post(
+                "/stats/record",
+                headers=headers,
+                json={
+                    "game_id": game_id,
+                    "final_score": 20,
+                    "won": True,
+                    "utc_offset_minutes": spoof_offset,
+                },
+            )
+            assert replay.status_code == 200
+            replay_json = replay.get_json()
+            assert replay_json["newly_unlocked"] == []
+            assert replay_json["stats"]["night_owl"] is False
+            assert replay_json["stats"]["early_bird"] is False
+            assert replay_json["stats"]["new_year"] is False
+
+    def test_replay_after_initial_record_without_offset_cannot_farm_calendar_badges(
+        self, auth_client
+    ):
+        from dataclasses import replace
+        from datetime import datetime
+        from hearts_server import game_routes
+        from hearts_server.extensions import db
+        from hearts_server.models import ActiveGame
+
+        _, token = _create_user_and_token(auth_client)
+        headers = auth_headers(token)
+        game_id = auth_client.post("/games/start", json={}, headers=headers).json[
+            "game_id"
+        ]
+        runner = game_routes._get_runner(game_id)
+        runner._state = replace(
+            runner.state, game_over=True, scores=(20, 40, 60, 100), winner_index=0
+        )
+        game_routes._save_to_db(game_id, runner)
+        row = ActiveGame.query.filter_by(game_id=game_id).one()
+        row.created_at = datetime(2026, 1, 1, 3, 0)
+        db.session.commit()
+
+        # First record has no utc_offset_minutes -> locks receipt to None (no calendar badges).
+        first = auth_client.post(
+            "/stats/record",
+            headers=headers,
+            json={"game_id": game_id, "final_score": 20, "won": True},
+        )
+        assert first.status_code == 200
+        assert first.get_json()["stats"]["night_owl"] is False
+        assert first.get_json()["stats"]["new_year"] is False
+
+        # Replaying with utc_offset_minutes=0 or -180 must not retroactively unlock badges.
+        for spoof_offset in (0, -180, -360):
+            replay = auth_client.post(
+                "/stats/record",
+                headers=headers,
+                json={
+                    "game_id": game_id,
+                    "final_score": 20,
+                    "won": True,
+                    "utc_offset_minutes": spoof_offset,
+                },
+            )
+            assert replay.status_code == 200
+            replay_json = replay.get_json()
+            assert replay_json["newly_unlocked"] == []
+            assert replay_json["stats"]["night_owl"] is False
+            assert replay_json["stats"]["early_bird"] is False
+            assert replay_json["stats"]["new_year"] is False

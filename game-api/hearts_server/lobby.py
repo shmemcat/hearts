@@ -2,7 +2,7 @@
 In-memory lobby store for multiplayer games.
 
 Each lobby holds up to 4 seats (the creator starts in seat 0). AI seats fill
-counter-clockwise (3, 2, 1); guests fill clockwise (1, 2, 3) and replace AI seats
+counter-clockwise (3, 2, 1); guests fill clockwise (1, 2, 3, 0) and replace AI seats
 when needed. Waiting seats allow two minutes to reconnect after a disconnect.
 """
 
@@ -147,7 +147,7 @@ def join_lobby(
     target: Optional[int] = None
 
     if seat_preference is not None:
-        if seat_preference not in (1, 2, 3):
+        if seat_preference not in (0, 1, 2, 3):
             raise ValueError("Invalid seat number")
         seat = lobby.seats[seat_preference]
         if seat is None or seat.is_ai:
@@ -155,7 +155,7 @@ def join_lobby(
         else:
             raise ValueError("Seat is already taken")
     else:
-        clockwise = [1, 2, 3]
+        clockwise = [1, 2, 3, 0]
         for idx in clockwise:
             if lobby.seats[idx] is None:
                 target = idx

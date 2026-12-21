@@ -342,7 +342,7 @@ def record_game():
     ):
         stats = _get_or_create_stats(g.current_user.id)
         newly_unlocked: list[str] = []
-        utc_off = data.get("utc_offset_minutes")
+        utc_off = None
         if active_game and active_game.is_multiplayer:
             utc_off = next(
                 (
@@ -400,6 +400,7 @@ def record_game():
     else:
         difficulty = requested_difficulty
     calendar_badges: list[str] = []
+    effective_offset = None
     if active_game and active_game.created_at and not receipt.get("_unknown_start"):
         if active_game.is_multiplayer:
             seats = receipt.get("seats")
@@ -577,6 +578,8 @@ def record_game():
             "human_hearts_broken": hearts_broken_count,
             "utc_offset_minutes": utc_offset_minutes,
         }
+    elif not active_game.is_multiplayer and not receipt.get("_unknown_start"):
+        receipt["utc_offset_minutes"] = effective_offset
     active_game.state_json = json.dumps(
         close_data(receipt, "completed", recorded_users=[g.current_user.id])
     )

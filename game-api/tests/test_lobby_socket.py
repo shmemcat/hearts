@@ -361,6 +361,9 @@ def test_join_rejects_already_seated_socket_without_orphaning_first_seat(lobby_s
         ({"name": "Alice", "seat_preference": False}, "Invalid seat number"),
         ({"name": "Alice", "seat_preference": "2"}, "Invalid seat number"),
         ({"name": "Alice", "seat_preference": 1.5}, "Invalid seat number"),
+        ({"name": "Alice", "seat_preference": -1}, "Invalid seat number"),
+        ({"name": "Alice", "seat_preference": 4}, "Invalid seat number"),
+        ({"name": "Alice", "seat_preference": 0}, "Seat is already taken"),
     ],
 )
 def test_join_validates_name_icon_and_seat_preference_types(
@@ -422,3 +425,49 @@ def test_connecting_to_closed_or_missing_lobby_refuses_with_lobby_not_found_code
         "message": "Lobby not found",
         "data": {"code": "LOBBY_NOT_FOUND"},
     }
+
+
+def test_visitor_can_join_empty_seat_zero_after_host_migration(lobby_sockets):
+    connect, _ = lobby_sockets
+    lobby = create_lobby("Host")
+    _, alice_token = join_lobby(lobby.code, "Alice", seat_preference=1)
+    host = connect(lobby, lobby.host_token)
+    alice = connect(lobby, alice_token)
+    visitor = connect(lobby)
+    alice.get_received("/lobby")
+    visitor.get_received("/lobby")
+
+    # Original host leaves -> seat 0 becomes empty and Alice becomes host.
+    host.emit("leave", namespace="/lobby")
+    assert lobby.seats[0] is None
+    assert lobby.host_token == alice_token
+
+    # Visitor explicitly selects empty seat 0.
+    visitor.emit("join", {"name": "Bob", "seat_preference": 0}, namespace="/lobby")
+    acks = received(visitor, "join_ack")
+    assert len(acks) == 1
+    assert acks[0]["seat_index"] == 0
+    assert lobby.seats[0] is not None
+    assert lobby.seats[0].name == "Bob"
+    assert lobby.host_token == alice_token
+
+
+def test_socket_auto_assign_fills_empty_seat_zero_when_seats_1_to_3_full(lobby_sockets):
+    connect, _ = lobby_sockets
+    lobby = create_lobby("Host")
+    join_lobby(lobby.code, "A", seat_preference=1)
+    join_lobby(lobby.code, "B", seat_preference=2)
+    join_lobby(lobby.code, "C", seat_preference=3)
+    host = connect(lobby, lobby.host_token)
+    visitor = connect(lobby)
+    visitor.get_received("/lobby")
+
+    host.emit("leave", namespace="/lobby")
+    assert lobby.seats[0] is None
+
+    visitor.emit("join", {"name": "D"}, namespace="/lobby")
+    acks = received(visitor, "join_ack")
+    assert len(acks) == 1
+    assert acks[0]["seat_index"] == 0
+    assert lobby.seats[0] is not None
+    assert lobby.seats[0].name == "D"

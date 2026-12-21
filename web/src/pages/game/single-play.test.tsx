@@ -1,11 +1,20 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import {
+   act,
+   fireEvent,
+   screen,
+   waitFor,
+   within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi, beforeEach, afterEach } from "vitest";
 import PlayGamePage from "./single-play";
 import { renderWithProviders, createMockGameState } from "@/test/helpers";
-import type { PlayResponse } from "@/types/game";
+import type { PlayEvent, PlayResponse } from "@/types/game";
 import type { GameSocketState } from "@/lib/gameSocket";
 import {
+   CARD_DELAY_MS,
+   COLLECT_MS,
+   HOLD_MS,
    ROUND_BANNER_MS,
    DEAL_HAND_MS,
    GAME_POLL_TIMEOUT_MS,
@@ -14,7 +23,10 @@ import {
 // ── Mock gameSocket (prevent real socket connections) ─────────────────
 const socketMocks = vi.hoisted(() => ({
    isConnected: vi.fn(() => false),
+   sendAdvance: vi.fn(),
    sendPlay: vi.fn(),
+   onPlay: null as ((ev: PlayEvent) => void) | null,
+   onTrickComplete: null as (() => void) | null,
    onState: null as ((state: GameSocketState) => void) | null,
    onDisconnect: null as (() => void) | null,
    onReconnect: null as (() => void) | null,
@@ -23,8 +35,14 @@ vi.mock("@/lib/gameSocket", () => ({
    connect: vi.fn(),
    disconnect: vi.fn(),
    isConnected: () => socketMocks.isConnected(),
-   onPlay: vi.fn(() => vi.fn()),
-   onTrickComplete: vi.fn(() => vi.fn()),
+   onPlay: (cb: (ev: PlayEvent) => void) => {
+      socketMocks.onPlay = cb;
+      return vi.fn();
+   },
+   onTrickComplete: (cb: () => void) => {
+      socketMocks.onTrickComplete = cb;
+      return vi.fn();
+   },
    onState: (cb: (state: GameSocketState) => void) => {
       socketMocks.onState = cb;
       return vi.fn();
@@ -38,18 +56,19 @@ vi.mock("@/lib/gameSocket", () => ({
       socketMocks.onReconnect = cb;
       return vi.fn();
    },
-   sendAdvance: vi.fn(),
+   sendAdvance: (...args: unknown[]) => socketMocks.sendAdvance(...args),
    sendPlay: (...args: unknown[]) => socketMocks.sendPlay(...args),
 }));
 
 // ── Mock gameApi ─────────────────────────────────────────────────────
 const mockGetGameState = vi.fn();
 const mockSubmitPlay = vi.fn();
+const mockAdvanceGame = vi.fn();
 const mockConcedeGame = vi.fn();
 vi.mock("@/lib/gameApi", () => ({
    getGameState: (...args: unknown[]) => mockGetGameState(...args),
    submitPlay: (...args: unknown[]) => mockSubmitPlay(...args),
-   advanceGame: vi.fn(),
+   advanceGame: (...args: unknown[]) => mockAdvanceGame(...args),
    submitPass: vi.fn(),
    concedeGame: (...args: unknown[]) => mockConcedeGame(...args),
    recordGameStats: vi.fn(),
@@ -97,10 +116,14 @@ async function renderAndWaitForPlayableHand() {
 beforeEach(() => {
    mockGetGameState.mockReset();
    mockSubmitPlay.mockReset();
+   mockAdvanceGame.mockReset();
    mockConcedeGame.mockReset();
    socketMocks.isConnected.mockReset();
    socketMocks.isConnected.mockReturnValue(false);
+   socketMocks.sendAdvance.mockReset();
    socketMocks.sendPlay.mockReset();
+   socketMocks.onPlay = null;
+   socketMocks.onTrickComplete = null;
    socketMocks.onState = null;
    socketMocks.onDisconnect = null;
    socketMocks.onReconnect = null;
@@ -533,4 +556,306 @@ describe("PlayGamePage – solo concede error handling", () => {
       await user.click(screen.getByRole("button", { name: "Yes" }));
       expect(await screen.findByText("Game Conceded")).toBeInTheDocument();
    }, 15000);
+});
+
+describe("PlayGamePage – reconnect and recovery regressions", () => {
+   it("re-sends WS advance on AI turn after disconnect/reconnect pushes same turn state", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         const aiTurnState = createMockGameState({
+            phase: "playing",
+            whose_turn: 2,
+            human_hand: ["5d", "Js"],
+            legal_plays: [],
+            current_trick: [null, null, null, null],
+         });
+         mockGetGameState.mockResolvedValue({ ok: true, data: aiTurnState });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+
+         // Initial AI turn sends advance once.
+         expect(socketMocks.sendAdvance).toHaveBeenCalledTimes(1);
+
+         // WS drops before server handles advance, then reconnects and pushes
+         // authoritative state with the exact same phase and whose_turn.
+         socketMocks.isConnected.mockReturnValue(false);
+         act(() => socketMocks.onDisconnect?.());
+         socketMocks.isConnected.mockReturnValue(true);
+         act(() => socketMocks.onReconnect?.());
+         act(() => socketMocks.onState?.(aiTurnState));
+
+         expect(socketMocks.sendAdvance).toHaveBeenCalledTimes(2);
+         expect(mockAdvanceGame).not.toHaveBeenCalled();
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("recovers a stuck AI turn via REST advanceGame when WS disconnects and never reconnects", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         const aiTurnState = createMockGameState({
+            phase: "playing",
+            whose_turn: 2,
+            human_hand: ["5d", "Js"],
+            legal_plays: [],
+            current_trick: [null, null, null, null],
+         });
+         const humanTurnState = createMockGameState({
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: ["5d", "Js"],
+            legal_plays: ["5d", "Js"],
+            current_trick: [
+               { player_index: 2, card: "3d" },
+               { player_index: 3, card: "4d" },
+               null,
+               null,
+            ],
+         });
+         mockGetGameState.mockResolvedValue({ ok: true, data: aiTurnState });
+         mockAdvanceGame.mockResolvedValue({
+            ok: true,
+            data: {
+               ...humanTurnState,
+               intermediate_plays: [],
+            } as PlayResponse,
+         });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         expect(socketMocks.sendAdvance).toHaveBeenCalledTimes(1);
+
+         // WS drops and never reconnects.
+         socketMocks.isConnected.mockReturnValue(false);
+         act(() => socketMocks.onDisconnect?.());
+
+         // Recovery poll fires after GAME_POLL_TIMEOUT_MS, re-fetches state,
+         // and triggers REST advanceGame fallback.
+         await act(async () => {
+            vi.advanceTimersByTime(GAME_POLL_TIMEOUT_MS);
+            await Promise.resolve();
+            await Promise.resolve();
+         });
+
+         expect(mockAdvanceGame).toHaveBeenCalledTimes(1);
+         expect(mockAdvanceGame).toHaveBeenCalledWith(GAME_ID);
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("resyncs displaySlots and trickPlaysRef on WS reconnect so re-playing Qs does not duplicate points or trigger false Shoot the Moon", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         const initialState = createMockGameState({
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: ["Qs", "5d"],
+            legal_plays: ["Qs", "5d"],
+            current_trick: [null, null, null, null],
+         });
+         mockGetGameState.mockResolvedValue({ ok: true, data: initialState });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+
+         // Optimistically play Qs -> card appears in Current trick immediately.
+         fireEvent.click(screen.getByRole("button", { name: "Card Q of s" }));
+         const trickRegion = screen.getByRole("region", {
+            name: "Current trick",
+         });
+         expect(within(trickRegion).getByText("Q")).toBeInTheDocument();
+
+         // WS drops before server receives Qs, then reconnects with empty trick.
+         socketMocks.isConnected.mockReturnValue(false);
+         act(() => socketMocks.onDisconnect?.());
+         socketMocks.isConnected.mockReturnValue(true);
+         act(() => socketMocks.onReconnect?.());
+         act(() => socketMocks.onState?.(initialState));
+
+         // Stale optimistic Qs must be cleared from the trick table.
+         expect(within(trickRegion).queryByText("Q")).not.toBeInTheDocument();
+
+         // Re-play Qs and complete the trick with 3 non-point spades (player 0 wins Qs = 13 pts).
+         fireEvent.click(screen.getByRole("button", { name: "Card Q of s" }));
+         expect(socketMocks.sendPlay).toHaveBeenCalledTimes(2);
+         act(() => {
+            socketMocks.onPlay?.({ player_index: 0, card: "Qs" });
+            socketMocks.onPlay?.({ player_index: 1, card: "2s" });
+            socketMocks.onPlay?.({ player_index: 2, card: "3s" });
+            socketMocks.onPlay?.({ player_index: 3, card: "4s" });
+            socketMocks.onTrickComplete?.();
+            socketMocks.onState?.(
+               createMockGameState({
+                  phase: "playing",
+                  whose_turn: 0,
+                  human_hand: ["5d"],
+                  legal_plays: ["5d"],
+                  current_trick: [null, null, null, null],
+               })
+            );
+         });
+
+         // Drain the 3 AI plays + HOLD_MS so trickResult renders and updates
+         // heartsPerPlayer, then finish COLLECT_MS + count-up interval.
+         await act(async () => {
+            vi.advanceTimersByTime(CARD_DELAY_MS * 3 + HOLD_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(COLLECT_MS + 600);
+         });
+
+         // Must NOT double-count Qs (13+13=26) or trigger false Shoot the Moon.
+         expect(screen.queryByText("Shot the Moon!")).not.toBeInTheDocument();
+         expect(screen.getByText("♥ 13")).toBeInTheDocument();
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("waits for 4th-card trick_complete animation before applying REST fallback state", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(false);
+         const threeOnTable = createMockGameState({
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: ["As", "5d"],
+            legal_plays: ["As"],
+            current_trick: [
+               { player_index: 1, card: "2s" },
+               { player_index: 2, card: "3s" },
+               { player_index: 3, card: "4s" },
+            ],
+         });
+         const nextLeadState = createMockGameState({
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: ["5d"],
+            legal_plays: ["5d"],
+            current_trick: [],
+         });
+         mockGetGameState.mockResolvedValue({ ok: true, data: threeOnTable });
+         mockSubmitPlay.mockResolvedValue({
+            ok: true,
+            data: {
+               ...nextLeadState,
+               intermediate_plays: [{ player_index: 0, card: "As" }],
+               round_just_ended: false,
+            } as PlayResponse,
+         });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+
+         await act(async () => {
+            fireEvent.click(
+               screen.getByRole("button", { name: "Card A of s" })
+            );
+            await Promise.resolve();
+         });
+
+         // During HOLD_MS, all 4 trick cards must still be visible (not wiped early).
+         const trickRegion = screen.getByRole("region", {
+            name: "Current trick",
+         });
+         expect(within(trickRegion).getByText("A")).toBeInTheDocument();
+         expect(within(trickRegion).getByText("2")).toBeInTheDocument();
+
+         // After HOLD_MS + COLLECT_MS, trick clears and next state is applied.
+         await act(async () => {
+            vi.advanceTimersByTime(HOLD_MS + COLLECT_MS);
+         });
+         expect(within(trickRegion).queryByText("A")).not.toBeInTheDocument();
+         expect(screen.getByText("Your turn")).toBeInTheDocument();
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("runs recovery poll on trick 13 even when optimistic play leaves human_hand empty", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         const trick13State = createMockGameState({
+            phase: "playing",
+            whose_turn: 0,
+            human_hand: ["Ah"],
+            legal_plays: ["Ah"],
+            current_trick: [
+               { player_index: 1, card: "2h" },
+               { player_index: 2, card: "3h" },
+               { player_index: 3, card: "4h" },
+            ],
+         });
+         mockGetGameState.mockResolvedValue({ ok: true, data: trick13State });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+
+         // Play the final card of the round optimistically -> human_hand becomes [].
+         fireEvent.click(screen.getByRole("button", { name: "Card A of h" }));
+         expect(socketMocks.sendPlay).toHaveBeenCalledTimes(1);
+         expect(mockGetGameState).toHaveBeenCalledTimes(1);
+
+         // WS drops and never delivers response. Recovery poll MUST still fire.
+         socketMocks.isConnected.mockReturnValue(false);
+         act(() => socketMocks.onDisconnect?.());
+
+         await act(async () => {
+            vi.advanceTimersByTime(GAME_POLL_TIMEOUT_MS);
+            await Promise.resolve();
+         });
+
+         expect(mockGetGameState).toHaveBeenCalledTimes(2);
+         expect(
+            screen.getByRole("button", { name: "Card A of h" })
+         ).toBeInTheDocument();
+      } finally {
+         vi.useRealTimers();
+      }
+   });
 });

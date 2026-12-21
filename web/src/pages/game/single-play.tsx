@@ -67,6 +67,26 @@ import styles from "@/styles/play.module.css";
 
 import { reorderSlotsForTableLayout, getShortName } from "@/lib/playUtils";
 
+function buildTrickSlots(currentTrick: CurrentTrickSlot[]): {
+   slots: CurrentTrickSlot[];
+   plays: PlayEvent[];
+} {
+   const slots: CurrentTrickSlot[] = [null, null, null, null];
+   const plays: PlayEvent[] = [];
+   for (const s of currentTrick) {
+      if (
+         s &&
+         typeof s.player_index === "number" &&
+         s.player_index >= 0 &&
+         s.player_index < 4
+      ) {
+         slots[s.player_index] = s;
+         plays.push(s);
+      }
+   }
+   return { slots, plays };
+}
+
 export default function PlayGamePage() {
    const [searchParams] = useSearchParams();
    const gameId = searchParams.get("game_id") ?? "";
@@ -126,6 +146,7 @@ export default function PlayGamePage() {
    const playInFlightRef = useRef(false);
    const concedeInFlightRef = useRef(false);
    const advanceSentRef = useRef(false);
+   const restAdvanceInFlightRef = useRef(false);
    const stateRef = useRef(state);
    stateRef.current = state;
    const prevScoresRef = useRef<number[]>([0, 0, 0, 0]);
@@ -148,6 +169,7 @@ export default function PlayGamePage() {
       pendingStateRef.current = null;
       advanceSentRef.current = false;
       playInFlightRef.current = false;
+      lastHumanCardRef.current = null;
 
       // Intercept round-end: show round summary instead of transitioning
       if (pending.round_just_ended) {
@@ -203,12 +225,19 @@ export default function PlayGamePage() {
          return;
       }
 
-      setState(pending);
+      setState({ ...pending });
       prevScoresRef.current = pending.players.map(
          (p: { score: number }) => p.score
       );
       if (pending.phase === "passing") {
          resetRef.current();
+      } else if (
+         pending.phase === "playing" &&
+         Array.isArray(pending.current_trick) &&
+         !isActiveRef.current()
+      ) {
+         const { slots, plays } = buildTrickSlots(pending.current_trick);
+         setSlotsRef.current(slots, plays);
       }
    }, []);
 
@@ -233,10 +262,14 @@ export default function PlayGamePage() {
       isActive,
    } = usePlayQueue({ onIdle });
 
-   // Keep a stable ref to reset so applyPendingState (created before the hook)
-   // can call it without a circular dependency.
+   // Keep stable refs to play-queue methods so applyPendingState (created
+   // before the hook) can call them without a circular dependency.
    const resetRef = useRef(reset);
    resetRef.current = reset;
+   const setSlotsRef = useRef(setSlots);
+   setSlotsRef.current = setSlots;
+   const isActiveRef = useRef(isActive);
+   isActiveRef.current = isActive;
 
    // ── REST fallback: load intermediate_plays into the queue ──────────
    const enqueueRestPlays = useCallback(
@@ -381,19 +414,7 @@ export default function PlayGamePage() {
 
             // Restore board if there are cards on the table already
             if (data.phase === "playing" && data.current_trick) {
-               const slots: CurrentTrickSlot[] = [null, null, null, null];
-               const plays: PlayEvent[] = [];
-               for (const s of data.current_trick) {
-                  if (
-                     s &&
-                     typeof s.player_index === "number" &&
-                     s.player_index >= 0 &&
-                     s.player_index < 4
-                  ) {
-                     slots[s.player_index] = s;
-                     plays.push(s);
-                  }
-               }
+               const { slots, plays } = buildTrickSlots(data.current_trick);
                setSlots(slots, plays);
             }
             // If it's the AI's turn, the AI turn effect will handle advance.
@@ -463,7 +484,8 @@ export default function PlayGamePage() {
          loading ||
          busy ||
          noPassHold ||
-         advanceSentRef.current
+         advanceSentRef.current ||
+         restAdvanceInFlightRef.current
       ) {
          return;
       }
@@ -473,10 +495,12 @@ export default function PlayGamePage() {
       if (isGameSocketConnected()) {
          sendGameSocketAdvance();
       } else {
+         restAdvanceInFlightRef.current = true;
          const onTable =
             stateRef.current?.current_trick?.filter(Boolean).length ?? 0;
          advanceGame(gameId)
             .then((result) => {
+               restAdvanceInFlightRef.current = false;
                if (!result.ok) {
                   setError(result.error);
                   advanceSentRef.current = false;
@@ -488,50 +512,57 @@ export default function PlayGamePage() {
                if (result.data.round_just_ended && finalOnTable !== 0) {
                   enqueue({ type: "trick_complete" });
                }
-               if (plays.length === 0 && !result.data.round_just_ended) {
+               if (!isActive()) {
                   applyPendingRef.current();
                }
             })
             .catch((e) => {
+               restAdvanceInFlightRef.current = false;
                setError(
                   e instanceof Error ? e.message : "Failed to advance game"
                );
                advanceSentRef.current = false;
             });
       }
-      // eslint-disable-next-line react-hooks/exhaustive-deps
    }, [
       gameId,
-      state?.phase,
-      state?.whose_turn,
-      state?.game_over,
+      state,
       loading,
       busy,
       noPassHold,
       enqueue,
       enqueueRestPlays,
+      isActive,
    ]);
 
-   // ── Recovery: re-fetch state if stuck after optimistic update ─────
+   // ── Recovery: re-fetch state if stuck after optimistic play or AI turn ─
    // After playing a card, the optimistic update clears legal_plays.
+   // On an AI turn, a dropped WS advance leaves whose_turn !== 0.
    // If the server response is lost (WS drop, unhandled error, etc.),
    // the client gets stuck. Detect this and re-fetch via REST.
    useEffect(() => {
+      const isStuckHumanPlay =
+         state?.whose_turn === 0 && state.legal_plays.length === 0;
+      const isStuckAiTurn = state != null && state.whose_turn !== 0;
       if (
          !gameId ||
          !state ||
          state.phase !== "playing" ||
          state.game_over ||
-         state.whose_turn !== 0 ||
-         state.legal_plays.length > 0 ||
-         state.human_hand.length === 0 ||
+         (!isStuckHumanPlay && !isStuckAiTurn) ||
          busy ||
-         loading
+         loading ||
+         noPassHold ||
+         roundSummary ||
+         shootTheMoon ||
+         conceded ||
+         error
       ) {
          return;
       }
       let cancelled = false;
       const t = setTimeout(() => {
+         if (restAdvanceInFlightRef.current) return;
          getGameState(gameId)
             .then((result) => {
                if (cancelled) return;
@@ -539,24 +570,19 @@ export default function PlayGamePage() {
                   playInFlightRef.current = false;
                   lastHumanCardRef.current = null;
                   advanceSentRef.current = false;
-                  setState(result.data);
-                  if (
+                  setState({ ...result.data });
+                  prevScoresRef.current = result.data.players.map(
+                     (p: { score: number }) => p.score
+                  );
+                  if (result.data.phase === "passing") {
+                     reset();
+                  } else if (
                      result.data.phase === "playing" &&
                      result.data.current_trick
                   ) {
-                     const slots: CurrentTrickSlot[] = [null, null, null, null];
-                     const plays: PlayEvent[] = [];
-                     for (const s of result.data.current_trick) {
-                        if (
-                           s &&
-                           typeof s.player_index === "number" &&
-                           s.player_index >= 0 &&
-                           s.player_index < 4
-                        ) {
-                           slots[s.player_index] = s;
-                           plays.push(s);
-                        }
-                     }
+                     const { slots, plays } = buildTrickSlots(
+                        result.data.current_trick
+                     );
                      setSlots(slots, plays);
                   }
                }
@@ -569,7 +595,19 @@ export default function PlayGamePage() {
          cancelled = true;
          clearTimeout(t);
       };
-   }, [gameId, state, busy, loading, setSlots]);
+   }, [
+      gameId,
+      state,
+      busy,
+      loading,
+      noPassHold,
+      roundSummary,
+      shootTheMoon,
+      conceded,
+      error,
+      reset,
+      setSlots,
+   ]);
 
    // ── Round banner → deal timer ─────────────────────────────────────
    useEffect(() => {
@@ -829,19 +867,7 @@ export default function PlayGamePage() {
          if (pending.pass_direction === "none") {
             reset();
             if (pending.current_trick?.length > 0) {
-               const slots: CurrentTrickSlot[] = [null, null, null, null];
-               const plays: PlayEvent[] = [];
-               for (const s of pending.current_trick) {
-                  if (
-                     s &&
-                     typeof s.player_index === "number" &&
-                     s.player_index >= 0 &&
-                     s.player_index < 4
-                  ) {
-                     slots[s.player_index] = s;
-                     plays.push(s);
-                  }
-               }
+               const { slots, plays } = buildTrickSlots(pending.current_trick);
                setSlots(slots, plays);
             }
             setNoPassHold(true);
@@ -923,7 +949,7 @@ export default function PlayGamePage() {
                   if (result.data.round_just_ended && finalOnTable !== 0) {
                      enqueue({ type: "trick_complete" });
                   }
-                  if (plays.length <= 1 && !result.data.round_just_ended) {
+                  if (!isActive()) {
                      applyPendingRef.current();
                   }
                })
