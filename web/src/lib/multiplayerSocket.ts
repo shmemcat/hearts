@@ -155,12 +155,46 @@ export function sendPass(cards: string[]): boolean {
    return true;
 }
 
-export function sendConcede(cb?: (data: { status: string }) => void): void {
-   if (socket?.connected) {
-      socket.emit("concede", cb);
-   } else if (cb) {
-      cb({ status: "error" });
+export function sendConcede(
+   cb?: (data: { status: string; message?: string }) => void
+): void {
+   if (!socket?.connected) {
+      cb?.({
+         status: "error",
+         message:
+            "Disconnected from game. Please wait to reconnect and try again.",
+      });
+      return;
    }
+   if (!cb) {
+      socket.emit("concede");
+      return;
+   }
+   let settled = false;
+   const activeSocket = socket;
+   const settle = (data: { status: string; message?: string }) => {
+      if (settled) return;
+      settled = true;
+      activeSocket.off("disconnect", onDrop);
+      cb(data);
+   };
+   const onDrop = () => {
+      settle({
+         status: "error",
+         message:
+            "Disconnected from game. Please wait to reconnect and try again.",
+      });
+   };
+   activeSocket.once("disconnect", onDrop);
+   activeSocket.emit(
+      "concede",
+      (ack: { status?: string; message?: string } | undefined) => {
+         settle({
+            status: typeof ack?.status === "string" ? ack.status : "error",
+            message: typeof ack?.message === "string" ? ack.message : undefined,
+         });
+      }
+   );
 }
 
 function makeSubscriber<T>(listeners: T[]) {

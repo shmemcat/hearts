@@ -3,8 +3,10 @@ import {
    connectLobby,
    leaveLobby,
    disconnect,
+   onLobbyClosed,
    onLobbySession,
    sendCloseLobby,
+   sendJoin,
 } from "./lobbySocket";
 
 const transport = vi.hoisted(() => {
@@ -45,6 +47,18 @@ describe("leaving from game results", () => {
    it("allows leaving an already-closed lobby without recreating it", async () => {
       const leaving = leaveLobby("ABC123", "host-token");
       socket.handlers.lobby_closed();
+      await leaving;
+      expect(socket.emit).not.toHaveBeenCalled();
+      expect(socket.disconnect).toHaveBeenCalledOnce();
+   });
+
+   it("allows leaving a vanished lobby when server refuses with LOBBY_NOT_FOUND", async () => {
+      const leaving = leaveLobby("ABC123", "guest-token");
+      socket.handlers.connect_error(
+         Object.assign(new Error("Lobby not found"), {
+            data: { code: "LOBBY_NOT_FOUND" },
+         })
+      );
       await leaving;
       expect(socket.emit).not.toHaveBeenCalled();
       expect(socket.disconnect).toHaveBeenCalledOnce();
@@ -168,5 +182,35 @@ describe("lobby connections", () => {
 
       expect(socket.auth).toEqual({ lobby_code: "ABC123" });
       expect(socket.io.opts.query).toEqual({ lobby_code: "ABC123" });
+   });
+
+   it("notifies lobby closed and stops reconnects on LOBBY_NOT_FOUND connect_error", () => {
+      const closed = vi.fn();
+      subscriptions.push(onLobbyClosed(closed));
+      connectLobby("ABC123", "guest-token");
+      socket.handlers.connect_error(
+         Object.assign(new Error("Lobby not found"), {
+            data: { code: "LOBBY_NOT_FOUND" },
+         })
+      );
+      expect(closed).toHaveBeenCalledOnce();
+      expect(socket.disconnect).toHaveBeenCalledOnce();
+      window.dispatchEvent(new Event("online"));
+      expect(socket.connect).toHaveBeenCalledOnce();
+   });
+
+   it("returns whether sendJoin emitted on a connected socket", () => {
+      connectLobby("ABC123");
+      socket.connected = false;
+      expect(sendJoin("Alice", "user", 1)).toBe(false);
+      expect(socket.emit).not.toHaveBeenCalled();
+
+      socket.connected = true;
+      expect(sendJoin("Alice", "user", 1)).toBe(true);
+      expect(socket.emit).toHaveBeenCalledWith("join", {
+         name: "Alice",
+         icon: "user",
+         seat_preference: 1,
+      });
    });
 });

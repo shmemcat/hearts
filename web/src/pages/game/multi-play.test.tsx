@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
    connect: vi.fn(),
    sendPlay: vi.fn(() => true),
    sendPass: vi.fn(() => true),
+   sendConcede: vi.fn(),
    sendRequestState: vi.fn(),
    leave: vi.fn(),
 }));
@@ -49,7 +50,7 @@ vi.mock("@/lib/multiplayerSocket", () => ({
    disconnect: vi.fn(),
    sendPlay: mocks.sendPlay,
    sendPass: mocks.sendPass,
-   sendConcede: vi.fn(),
+   sendConcede: mocks.sendConcede,
    sendRequestState: mocks.sendRequestState,
    onState: (cb: typeof mocks.state) => {
       mocks.state = cb;
@@ -116,14 +117,20 @@ vi.mock("@/components/game", async (importOriginal) => ({
    ...(await importOriginal<typeof import("@/components/game")>()),
    Hand: ({
       cards,
+      legalCodes,
       onCardClick,
    }: {
       cards: string[];
+      legalCodes?: Set<string>;
       onCardClick?: (card: string) => void;
    }) => (
       <div data-testid="hand">
          {cards.map((card) => (
-            <button key={card} onClick={() => onCardClick?.(card)}>
+            <button
+               key={card}
+               data-legal={legalCodes?.has(card) ? "true" : "false"}
+               onClick={() => onCardClick?.(card)}
+            >
                {card}
             </button>
          ))}
@@ -190,6 +197,7 @@ beforeEach(() => {
    mocks.sendPlay.mockReturnValue(true);
    mocks.sendPass.mockReset();
    mocks.sendPass.mockReturnValue(true);
+   mocks.sendConcede.mockReset();
    mocks.sendRequestState.mockReset();
    mocks.leave.mockReset();
    mocks.leave.mockResolvedValue(undefined);
@@ -717,4 +725,172 @@ it("guards disconnected play and reverts phantom optimistic play on error or sta
    // Subsequent 4-card trick computes exact winner & hearts without phantom card corruption.
    playTrick();
    expect(screen.getByTestId("seat-2")).toHaveTextContent("15");
+});
+
+it("keeps player seated and preserves tokens when multiplayer concede fails or is disconnected, then succeeds on retry", () => {
+   start({
+      my_seat: 1,
+      whose_turn: 1,
+      my_hand: ["2c", "5d"],
+      human_hand: ["2c", "5d"],
+      legal_plays: ["2c", "5d"],
+   });
+
+   // 1. Disconnected / error ack does NOT switch to spectating or wipe tokens.
+   mocks.sendConcede.mockImplementationOnce(
+      (cb?: (ack: { status: string; message?: string }) => void) => {
+         cb?.({
+            status: "error",
+            message: "Disconnected from game. Please wait to reconnect.",
+         });
+      }
+   );
+   fireEvent.click(screen.getByRole("button", { name: "Concede game" }));
+   fireEvent.click(screen.getByRole("button", { name: "Concede" }));
+   fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+
+   expect(screen.getByRole("alert")).toHaveTextContent(/disconnected/i);
+   expect(
+      screen.queryByText(/spectating after conceding/i)
+   ).not.toBeInTheDocument();
+   expect(localStorage.getItem("hearts_mp_token_first")).toBe("player-token");
+   expect(localStorage.getItem("hearts_mp_seat_first")).toBe("1");
+   expect(
+      screen.getByRole("button", { name: "Concede game" })
+   ).toBeInTheDocument();
+
+   // 2. Retry succeeds with "conceded" ack: switches to spectating and clears seat credentials.
+   mocks.sendConcede.mockImplementationOnce(
+      (cb?: (ack: { status: string }) => void) => {
+         cb?.({ status: "conceded" });
+      }
+   );
+   fireEvent.click(screen.getByRole("button", { name: "Concede game" }));
+   fireEvent.click(screen.getByRole("button", { name: "Concede" }));
+   fireEvent.click(screen.getByRole("button", { name: "Yes" }));
+
+   expect(screen.getByText(/spectating after conceding/i)).toBeInTheDocument();
+   expect(localStorage.getItem("hearts_mp_token_first")).toBeNull();
+   expect(localStorage.getItem("hearts_mp_seat_first")).toBeNull();
+});
+
+it("flushes buffered bot lead after pass transition and blocks plays until bot lead animates", () => {
+   start({
+      phase: "passing",
+      pass_direction: "left",
+      my_seat: 1,
+      whose_turn: 0,
+      my_hand: ["2c", "5d", "Js", "Qh", "Kd"],
+      human_hand: ["2c", "5d", "Js", "Qh", "Kd"],
+      legal_plays: [],
+      current_trick: [],
+   });
+
+   // Submit 3 cards to pass
+   fireEvent.click(screen.getByText("2c"));
+   fireEvent.click(screen.getByText("5d"));
+   fireEvent.click(screen.getByText("Js"));
+   fireEvent.click(screen.getByRole("button", { name: /submit pass/i }));
+
+   // Pass completes: server sends playing state with post-pass hand (void in clubs)
+   emitState({
+      phase: "playing",
+      pass_direction: "left",
+      my_seat: 1,
+      whose_turn: 0,
+      my_hand: ["Qh", "Kd", "3d", "4d", "5h"],
+      human_hand: ["Qh", "Kd", "3d", "4d", "5h"],
+      legal_plays: [],
+      current_trick: [],
+   });
+
+   // While pass enter animation is still running, bot 0 leads 2c and server emits state for seat 1's turn
+   act(() => mocks.play?.({ player_index: 0, card: "2c" }));
+   emitState({
+      phase: "playing",
+      pass_direction: "left",
+      my_seat: 1,
+      whose_turn: 1,
+      my_hand: ["Qh", "Kd", "3d", "4d", "5h"],
+      human_hand: ["Qh", "Kd", "3d", "4d", "5h"],
+      legal_plays: ["Qh", "Kd", "3d", "4d", "5h"],
+      current_trick: [{ player_index: 0, card: "2c" }],
+   });
+
+   // Advance through pass exit + gap (500ms) + enter (1600ms)
+   tick(PASS_EXIT_MS + 500 + 1600);
+
+   // Bot 0's lead is now queued in usePlayQueue (busy === true) and not yet on the table.
+   // Legal cards must NOT be highlighted and clicking must NOT send or inject a card ahead of 2c.
+   expect(screen.getByText("Qh")).toHaveAttribute("data-legal", "false");
+   fireEvent.click(screen.getByText("Qh"));
+   expect(mocks.sendPlay).not.toHaveBeenCalled();
+   expect(screen.getByTestId("trick")).toHaveTextContent("_,_,_,_");
+
+   // Once CARD_DELAY_MS elapses, bot 0's 2c lands first in trickPlaysRef and the queued premove
+   // plays Qh after it (never ahead of 2c).
+   tick(CARD_DELAY_MS);
+   expect(mocks.sendPlay).toHaveBeenCalledExactlyOnceWith("Qh");
+   expect(screen.getByTestId("trick")).toHaveTextContent("Qh,_,_,2c");
+
+   // Bots 2 and 3 follow clubs -> seat 2 wins with Ac (NOT seat 1's off-suit Qh!).
+   act(() => {
+      mocks.play?.({ player_index: 2, card: "Ac" });
+      mocks.play?.({ player_index: 3, card: "3c" });
+      mocks.trick?.();
+   });
+   tick(CARD_DELAY_MS);
+   tick(CARD_DELAY_MS);
+   tick(HOLD_MS);
+
+   // Seat 2 won the 1 heart (Qh) because 2c was properly recorded as the lead suit.
+   expect(screen.getByTestId("seat-2")).toHaveTextContent("1");
+   expect(screen.getByTestId("seat-1")).toHaveTextContent("0");
+});
+
+it("defers pending state on no-pass round banner expiry until buffered bot lead animates", () => {
+   render(
+      <HelmetProvider>
+         <MemoryRouter initialEntries={["/game/multi-play?game_id=first"]}>
+            <MultiPlayPage />
+         </MemoryRouter>
+      </HelmetProvider>
+   );
+
+   // No-pass round: bot 0 leads 2c while initial round banner is visible.
+   emitState({
+      phase: "playing",
+      pass_direction: "none",
+      my_seat: 1,
+      whose_turn: 0,
+      my_hand: ["Qh", "Kd"],
+      human_hand: ["Qh", "Kd"],
+      legal_plays: [],
+      current_trick: [],
+   });
+   act(() => mocks.play?.({ player_index: 0, card: "2c" }));
+   emitState({
+      phase: "playing",
+      pass_direction: "none",
+      my_seat: 1,
+      whose_turn: 1,
+      my_hand: ["Qh", "Kd"],
+      human_hand: ["Qh", "Kd"],
+      legal_plays: ["Qh", "Kd"],
+      current_trick: [{ player_index: 0, card: "2c" }],
+   });
+
+   // Banner + no-pass hold expire; bot 0's buffered 2c starts draining before human can act.
+   tick(ROUND_BANNER_MS);
+   tick(NO_PASS_HOLD_MS);
+   expect(screen.getByText("Qh")).toHaveAttribute("data-legal", "false");
+   expect(mocks.sendPlay).not.toHaveBeenCalled();
+   expect(screen.getByTestId("trick")).toHaveTextContent("_,_,_,_");
+
+   // After bot 0's card lands, human's turn unlocks with 2c already on the table.
+   tick(CARD_DELAY_MS);
+   expect(screen.getByTestId("trick")).toHaveTextContent("_,_,_,2c");
+   expect(screen.getByText("Qh")).toHaveAttribute("data-legal", "true");
+   fireEvent.click(screen.getByText("Qh"));
+   expect(mocks.sendPlay).toHaveBeenCalledExactlyOnceWith("Qh");
 });

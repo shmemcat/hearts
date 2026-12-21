@@ -95,6 +95,15 @@ export function connectLobby(code: string, playerToken?: string): void {
       "connect_error",
       (error: Error & { data?: { code?: string } }) => {
          if (error.data?.code === "CLIENT_RELOAD_REQUIRED") stopWake();
+         if (
+            error.data?.code === "LOBBY_NOT_FOUND" ||
+            error.message === "LOBBY_NOT_FOUND"
+         ) {
+            stopWake();
+            connection.disconnect();
+            lobbyClosedListeners.forEach((cb) => cb());
+            return;
+         }
          handleConnectionError(connection, error, (message) =>
             errorListeners.forEach((cb) => cb(message))
          );
@@ -116,9 +125,10 @@ export function sendJoin(
    name: string,
    icon?: string,
    seatPreference?: number
-): void {
-   if (socket?.connected)
-      socket.emit("join", { name, icon, seat_preference: seatPreference });
+): boolean {
+   if (!socket?.connected) return false;
+   socket.emit("join", { name, icon, seat_preference: seatPreference });
+   return true;
 }
 
 export function sendLeave(): void {
@@ -138,12 +148,15 @@ export function leaveLobby(code: string, playerToken: string): Promise<void> {
          transports: ["websocket", "polling"],
          autoConnect: false,
       });
+      let done = false;
       const timer = setTimeout(
          () =>
             finish(new Error("Could not leave the lobby. Please try again.")),
          10000
       );
       const finish = (error?: Error) => {
+         if (done) return;
+         done = true;
          clearTimeout(timer);
          connection.removeAllListeners();
          connection.disconnect();
@@ -158,12 +171,26 @@ export function leaveLobby(code: string, playerToken: string): Promise<void> {
          }
          connection.emit("leave", () => finish());
       });
-      connection.on("connect_error", () =>
-         finish(new Error("Could not leave the lobby. Please try again."))
+      connection.on(
+         "connect_error",
+         (error?: Error & { data?: { code?: string } }) => {
+            if (
+               error?.data?.code === "LOBBY_NOT_FOUND" ||
+               error?.message === "LOBBY_NOT_FOUND"
+            ) {
+               finish();
+               return;
+            }
+            finish(new Error("Could not leave the lobby. Please try again."));
+         }
       );
-      connection.on("error", (event: { message?: string }) =>
-         finish(new Error(event.message || "Could not leave the lobby."))
-      );
+      connection.on("error", (event?: { message?: string; code?: string }) => {
+         if (event?.code === "LOBBY_NOT_FOUND") {
+            finish();
+            return;
+         }
+         finish(new Error(event?.message || "Could not leave the lobby."));
+      });
       connection.connect();
    });
 }

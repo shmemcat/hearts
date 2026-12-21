@@ -300,3 +300,125 @@ def test_started_invite_opens_spectator_without_assigning_a_seat(lobby_sockets, 
     assert next(e["args"][0] for e in events if e["name"] == "lobby_session")["player_token"] is None
     assert lobby.player_tokens == tokens
     assert lobby.host_token not in str(start)
+
+
+def test_join_rejects_already_seated_socket_without_orphaning_first_seat(lobby_sockets):
+    from hearts_server import lobby_socket
+
+    connect, _ = lobby_sockets
+    lobby = create_lobby("Host")
+    host = connect(lobby, lobby.host_token)
+    visitor = connect(lobby)
+    host.get_received("/lobby")
+    visitor.get_received("/lobby")
+
+    # Host cannot allocate a second seat on its already-seated socket.
+    host.emit(
+        "join",
+        {"name": "HostClone", "seat_preference": 2},
+        namespace="/lobby",
+    )
+    assert received(host, "error") == [{"message": "Already seated in this lobby"}]
+    assert lobby.seats[2] is None
+    assert len(lobby.player_tokens) == 1
+
+    # Visitor claims seat 1, then rapidly tries to claim seat 2 on the same socket.
+    visitor.emit("join", {"name": "Alice", "seat_preference": 1}, namespace="/lobby")
+    acks = received(visitor, "join_ack")
+    assert len(acks) == 1
+    assert acks[0]["seat_index"] == 1
+    first_token = acks[0]["player_token"]
+    assert lobby.seats[1] is not None and lobby.seats[1].player_token == first_token
+    assert len(lobby.player_tokens) == 2
+
+    visitor.emit("join", {"name": "Alice", "seat_preference": 2}, namespace="/lobby")
+    assert received(visitor, "error") == [{"message": "Already seated in this lobby"}]
+    assert lobby.seats[2] is None
+    assert lobby.seats[1] is not None and lobby.seats[1].player_token == first_token
+    assert len(lobby.player_tokens) == 2
+    assert any(
+        code == lobby.code and token == first_token
+        for code, token in lobby_socket._sid_to_lobby.values()
+    )
+
+    # Leaving frees seat 1 cleanly with zero orphaned seats.
+    visitor.emit("leave", namespace="/lobby")
+    assert lobby.seats[1] is None
+    assert first_token not in lobby.player_tokens
+    assert list(lobby.player_tokens.keys()) == [lobby.host_token]
+
+
+@pytest.mark.parametrize(
+    "payload,expected_error",
+    [
+        ("not-a-dict", "Name is required"),
+        ({"name": 123}, "Name is required"),
+        ({"name": ["Alice"]}, "Name is required"),
+        ({"name": "   "}, "Name is required"),
+        ({"name": "Alice", "icon": 123}, "Invalid icon"),
+        ({"name": "Alice", "icon": {"kind": "star"}}, "Invalid icon"),
+        ({"name": "Alice", "seat_preference": True}, "Invalid seat number"),
+        ({"name": "Alice", "seat_preference": False}, "Invalid seat number"),
+        ({"name": "Alice", "seat_preference": "2"}, "Invalid seat number"),
+        ({"name": "Alice", "seat_preference": 1.5}, "Invalid seat number"),
+    ],
+)
+def test_join_validates_name_icon_and_seat_preference_types(
+    lobby_sockets, payload, expected_error
+):
+    connect, _ = lobby_sockets
+    lobby = create_lobby("Host")
+    visitor = connect(lobby)
+    visitor.get_received("/lobby")
+
+    visitor.emit("join", payload, namespace="/lobby")
+    assert received(visitor, "error") == [{"message": expected_error}]
+    assert len(lobby.player_tokens) == 1
+
+    # Valid join with icon=None and strict int seat_preference still works.
+    visitor.emit(
+        "join",
+        {"name": "Alice", "icon": None, "seat_preference": 2},
+        namespace="/lobby",
+    )
+    acks = received(visitor, "join_ack")
+    assert len(acks) == 1
+    assert acks[0]["seat_index"] == 2
+    assert lobby.seats[2].icon == "user"
+
+
+def test_connecting_to_closed_or_missing_lobby_refuses_with_lobby_not_found_code(
+    lobby_sockets, default_test_app, monkeypatch
+):
+    from socketio import packet as sio_packet
+
+    connect, _ = lobby_sockets
+    socketio = default_test_app.extensions["socketio"]
+    lobby = create_lobby("Host")
+    _, guest_token = join_lobby(lobby.code, "Guest")
+    host = connect(lobby, lobby.host_token)
+    host.emit("close_lobby", namespace="/lobby")
+    assert get_lobby(lobby.code) is None
+
+    sent_packets = []
+    original_packet_class = socketio.server.packet_class
+
+    def capture_packet(*args, **kwargs):
+        pkt = original_packet_class(*args, **kwargs)
+        sent_packets.append(pkt)
+        return pkt
+
+    monkeypatch.setattr(socketio.server, "packet_class", capture_packet)
+
+    guest = connect(lobby, guest_token, use_auth=True)
+    assert not guest.is_connected("/lobby")
+    connect_errors = [
+        pkt
+        for pkt in sent_packets
+        if pkt.packet_type == sio_packet.CONNECT_ERROR and pkt.namespace == "/lobby"
+    ]
+    assert len(connect_errors) == 1
+    assert connect_errors[0].data == {
+        "message": "Lobby not found",
+        "data": {"code": "LOBBY_NOT_FOUND"},
+    }

@@ -1,34 +1,48 @@
-import { screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi, beforeEach, afterEach } from "vitest";
 import PlayGamePage from "./single-play";
 import { renderWithProviders, createMockGameState } from "@/test/helpers";
 import type { PlayResponse } from "@/types/game";
+import {
+   ROUND_BANNER_MS,
+   DEAL_HAND_MS,
+   GAME_POLL_TIMEOUT_MS,
+} from "@/lib/constants";
 
 // ── Mock gameSocket (prevent real socket connections) ─────────────────
+const socketMocks = vi.hoisted(() => ({
+   isConnected: vi.fn(() => false),
+   sendPlay: vi.fn(),
+   onDisconnect: null as (() => void) | null,
+}));
 vi.mock("@/lib/gameSocket", () => ({
    connect: vi.fn(),
    disconnect: vi.fn(),
-   isConnected: vi.fn(() => false),
+   isConnected: () => socketMocks.isConnected(),
    onPlay: vi.fn(() => vi.fn()),
    onTrickComplete: vi.fn(() => vi.fn()),
    onState: vi.fn(() => vi.fn()),
    onError: vi.fn(() => vi.fn()),
-   onDisconnect: vi.fn(() => vi.fn()),
+   onDisconnect: (cb: () => void) => {
+      socketMocks.onDisconnect = cb;
+      return vi.fn();
+   },
    onReconnect: vi.fn(() => vi.fn()),
    sendAdvance: vi.fn(),
-   sendPlay: vi.fn(),
+   sendPlay: (...args: unknown[]) => socketMocks.sendPlay(...args),
 }));
 
 // ── Mock gameApi ─────────────────────────────────────────────────────
 const mockGetGameState = vi.fn();
 const mockSubmitPlay = vi.fn();
+const mockConcedeGame = vi.fn();
 vi.mock("@/lib/gameApi", () => ({
    getGameState: (...args: unknown[]) => mockGetGameState(...args),
    submitPlay: (...args: unknown[]) => mockSubmitPlay(...args),
    advanceGame: vi.fn(),
    submitPass: vi.fn(),
-   concedeGame: vi.fn(),
+   concedeGame: (...args: unknown[]) => mockConcedeGame(...args),
    recordGameStats: vi.fn(),
 }));
 
@@ -74,6 +88,11 @@ async function renderAndWaitForPlayableHand() {
 beforeEach(() => {
    mockGetGameState.mockReset();
    mockSubmitPlay.mockReset();
+   mockConcedeGame.mockReset();
+   socketMocks.isConnected.mockReset();
+   socketMocks.isConnected.mockReturnValue(false);
+   socketMocks.sendPlay.mockReset();
+   socketMocks.onDisconnect = null;
 });
 
 afterEach(() => {
@@ -212,4 +231,130 @@ describe("PlayGamePage – double-click guard", () => {
          expect(screen.getByRole("alert")).toHaveTextContent("Server error");
       });
    }, 10000);
+
+   it("resets playInFlightRef after WebSocket recovery poll restores state", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         mockGetGameState.mockResolvedValue({
+            ok: true,
+            data: makePlayingState(),
+         });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+         expect(screen.getByText("Your turn")).toBeInTheDocument();
+
+         // Play over WS; server response is dropped (no WS state event arrives).
+         fireEvent.click(screen.getByRole("button", { name: "Card 2 of c" }));
+         expect(socketMocks.sendPlay).toHaveBeenCalledTimes(1);
+         expect(socketMocks.sendPlay).toHaveBeenCalledWith("2c");
+
+         // Recovery poll fires after GAME_POLL_TIMEOUT_MS and restores state.
+         await act(async () => {
+            vi.advanceTimersByTime(GAME_POLL_TIMEOUT_MS);
+            await Promise.resolve();
+         });
+
+         // Clicking again must NOT be permanently frozen by playInFlightRef.
+         fireEvent.click(screen.getByRole("button", { name: "Card 2 of c" }));
+         expect(socketMocks.sendPlay).toHaveBeenCalledTimes(2);
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+
+   it("resets playInFlightRef on WebSocket disconnect so retry works after recovery", async () => {
+      vi.useFakeTimers();
+      try {
+         socketMocks.isConnected.mockReturnValue(true);
+         mockGetGameState.mockResolvedValue({
+            ok: true,
+            data: makePlayingState(),
+         });
+
+         renderWithProviders(<PlayGamePage />, {
+            route: `/game/single-play?game_id=${GAME_ID}`,
+         });
+         await act(async () => {
+            await Promise.resolve();
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(ROUND_BANNER_MS);
+         });
+         await act(async () => {
+            vi.advanceTimersByTime(DEAL_HAND_MS);
+         });
+
+         fireEvent.click(screen.getByRole("button", { name: "Card 2 of c" }));
+         expect(socketMocks.sendPlay).toHaveBeenCalledTimes(1);
+
+         act(() => socketMocks.onDisconnect?.());
+         expect(
+            screen.getByText(/Reconnecting to server/i)
+         ).toBeInTheDocument();
+
+         // Recovery poll restores state and subsequent click sends play.
+         await act(async () => {
+            vi.advanceTimersByTime(GAME_POLL_TIMEOUT_MS);
+            await Promise.resolve();
+         });
+         fireEvent.click(screen.getByRole("button", { name: "Card 5 of d" }));
+         expect(socketMocks.sendPlay).toHaveBeenCalledTimes(2);
+         expect(socketMocks.sendPlay).toHaveBeenLastCalledWith("5d");
+      } finally {
+         vi.useRealTimers();
+      }
+   });
+});
+
+describe("PlayGamePage – solo concede error handling", () => {
+   it("does not mark game conceded when concedeGame returns ok:false or rejects, and allows retry", async () => {
+      mockGetGameState.mockResolvedValue({
+         ok: true,
+         data: makePlayingState(),
+      });
+      mockConcedeGame
+         .mockResolvedValueOnce({ ok: false, error: "Temporary failure" })
+         .mockRejectedValueOnce(new Error("Network down"))
+         .mockResolvedValueOnce({ ok: true, newly_unlocked: [] });
+
+      const user = await renderAndWaitForPlayableHand();
+
+      // 1. Server returns ok:false -> stay in game, display error.
+      await user.click(screen.getByRole("button", { name: "Concede game" }));
+      await user.click(screen.getByRole("button", { name: "Concede" }));
+      await user.click(screen.getByRole("button", { name: "Yes" }));
+      await waitFor(() => {
+         expect(screen.getByRole("alert")).toHaveTextContent(
+            "Temporary failure"
+         );
+      });
+      expect(screen.queryByText("Game Conceded")).not.toBeInTheDocument();
+
+      // 2. Network rejection -> caught cleanly, still not conceded.
+      await user.click(screen.getByRole("button", { name: "Concede game" }));
+      await user.click(screen.getByRole("button", { name: "Concede" }));
+      await user.click(screen.getByRole("button", { name: "Yes" }));
+      await waitFor(() => {
+         expect(screen.getByRole("alert")).toHaveTextContent("Network down");
+      });
+      expect(screen.queryByText("Game Conceded")).not.toBeInTheDocument();
+
+      // 3. Retry succeeds -> Game Conceded modal shown.
+      await user.click(screen.getByRole("button", { name: "Concede game" }));
+      await user.click(screen.getByRole("button", { name: "Concede" }));
+      await user.click(screen.getByRole("button", { name: "Yes" }));
+      expect(await screen.findByText("Game Conceded")).toBeInTheDocument();
+   }, 15000);
 });

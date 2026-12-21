@@ -56,6 +56,8 @@ export default function LobbyPage() {
    );
    const myTokenRef = useRef(myToken);
    const leaving = useRef(false);
+   const joiningRef = useRef(false);
+   const [joining, setJoining] = useState(false);
    myTokenRef.current = myToken;
    const prevHumanCountRef = useRef<number | null>(null);
 
@@ -88,6 +90,8 @@ export default function LobbyPage() {
       const savedToken = localStorage.getItem(LOBBY_TOKEN_KEY(upperCode));
       setMyToken(savedToken);
       setMySeat(null);
+      joiningRef.current = false;
+      setJoining(false);
    }, [upperCode]);
 
    // Initial REST load to check lobby exists
@@ -130,6 +134,8 @@ export default function LobbyPage() {
       });
 
       const restoreSession = (event: LobbySessionEvent) => {
+         joiningRef.current = false;
+         setJoining(false);
          const token = event.player_token;
          if (token) {
             localStorage.setItem(LOBBY_TOKEN_KEY(upperCode), token);
@@ -142,7 +148,11 @@ export default function LobbyPage() {
       };
       const unsubSession = onLobbySession(restoreSession);
       const unsubJoinAck = onJoinAck(restoreSession);
-      const unsubDisconnect = onDisconnect(() => setMySeat(null));
+      const unsubDisconnect = onDisconnect(() => {
+         joiningRef.current = false;
+         setJoining(false);
+         setMySeat(null);
+      });
 
       const unsubStarted = onGameStarted((event) => {
          const gameId = event.game_id;
@@ -163,11 +173,15 @@ export default function LobbyPage() {
       });
 
       const unsubClosed = onLobbyClosed(() => {
+         joiningRef.current = false;
+         setJoining(false);
          setClosed(true);
          localStorage.removeItem(LOBBY_TOKEN_KEY(upperCode));
       });
 
       const unsubError = onError((msg) => {
+         joiningRef.current = false;
+         setJoining(false);
          setError(msg);
       });
 
@@ -195,17 +209,30 @@ export default function LobbyPage() {
 
    const handleJoinSeat = useCallback(
       (seatIndex: number) => {
+         if (joiningRef.current) return;
+         let name: string;
+         let icon: string | undefined;
          if (user?.name) {
-            sendJoin(user.name, user.profile_icon, seatIndex);
+            name = user.name;
+            icon = user.profile_icon;
+         } else {
+            const trimmed = joinName.trim();
+            if (!trimmed) {
+               setNameError(true);
+               return;
+            }
+            setNameError(false);
+            name = trimmed;
+         }
+         setError(null);
+         if (sendJoin(name, icon, seatIndex) === false) {
+            setError(
+               "Disconnected from lobby. Please wait to reconnect and try again."
+            );
             return;
          }
-         const name = joinName.trim();
-         if (!name) {
-            setNameError(true);
-            return;
-         }
-         setNameError(false);
-         sendJoin(name, undefined, seatIndex);
+         joiningRef.current = true;
+         setJoining(true);
       },
       [joinName, user]
    );
@@ -397,6 +424,7 @@ export default function LobbyPage() {
             {canSelect ? (
                <button
                   className={styles.selectSeatBtn}
+                  disabled={joining}
                   onClick={() => handleJoinSeat(seat.index)}
                >
                   <span>Select</span>

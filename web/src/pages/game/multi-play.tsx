@@ -194,6 +194,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
    const pendingStateRef = useRef<GameState | null>(null);
    const lastHumanCardRef = useRef<string | null>(null);
    const playInFlightRef = useRef(false);
+   const concedeInFlightRef = useRef(false);
    const stateRef = useRef(state);
    stateRef.current = state;
    const mySeatRef = useRef(liveSeat);
@@ -389,7 +390,6 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
 
                const finishTimer = setTimeout(() => {
                   passTransitionRef.current = null;
-                  applyPendingRef.current();
                   setPassTransition(null);
                }, 1600);
                passTimersRef.current.push(finishTimer);
@@ -504,6 +504,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       return () => {
          clearTimeout(retryTimer);
          playInFlightRef.current = false;
+         concedeInFlightRef.current = false;
          disconnectMulti();
       };
    }, [gameId, playerToken, socketAuthToken, authStatus]);
@@ -538,7 +539,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          if (data.round_just_ended) {
             pendingRoundEndRef.current = data;
             animationHoldRef.current = true;
-            if (!isActive()) {
+            if (!isActive() && eventBufferRef.current.length === 0) {
                applyPendingRef.current();
             }
          } else {
@@ -554,7 +555,11 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
                return;
             }
             pendingStateRef.current = data;
-            if (!isActive() && !animationHoldRef.current) {
+            if (
+               !isActive() &&
+               !animationHoldRef.current &&
+               eventBufferRef.current.length === 0
+            ) {
                applyPendingRef.current();
             }
          }
@@ -636,7 +641,11 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
                     }
                   : data;
          }
-         if (!isActive() && !animationHoldRef.current) {
+         if (
+            !isActive() &&
+            !animationHoldRef.current &&
+            eventBufferRef.current.length === 0
+         ) {
             applyPendingRef.current();
          }
          const token = localStorage.getItem(MP_TOKEN_KEY(gameId));
@@ -679,6 +688,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
 
       const unsubDisconnect = onMultiDisconnect(() => {
          playInFlightRef.current = false;
+         concedeInFlightRef.current = false;
          lastHumanCardRef.current = null;
          optimisticPlayRef.current = null;
          if (
@@ -824,8 +834,14 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       if (!roundBanner) return;
       const t = setTimeout(() => {
          // A pass may have completed while the initial banner was visible.
-         // Apply that hand before revealing cards from the initial snapshot.
-         if (!passedCardsRef.current && !pendingRoundEndRef.current) {
+         // Apply that hand before revealing cards from the initial snapshot,
+         // unless trick plays are already buffered and must animate first.
+         if (
+            !passedCardsRef.current &&
+            !pendingRoundEndRef.current &&
+            eventBufferRef.current.length === 0 &&
+            !isActive()
+         ) {
             applyPendingRef.current();
          }
          setRoundBanner(null);
@@ -841,7 +857,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          }
       }, ROUND_BANNER_MS);
       return () => clearTimeout(t);
-   }, [roundBanner]);
+   }, [roundBanner, isActive]);
 
    // ── Track hearts per player from trick results ──────────────────
    useEffect(() => {
@@ -1207,7 +1223,6 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          if (passTransitionRef.current?.phase === "exiting") {
             passTransitionRef.current = null;
             setPassTransition(null);
-            applyPendingRef.current();
          }
       }, PASS_EXIT_MS);
       passTimersRef.current.push(exitTimer);
@@ -1245,6 +1260,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          }
 
          // Our turn → clear any premove and play normally
+         if (busy || isActive() || eventBufferRef.current.length > 0) return;
          setPremoveCard(null);
          if (playInFlightRef.current) return;
          if (!state.legal_plays.includes(code)) return;
@@ -1292,6 +1308,8 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          passSubmitted,
          passTransition,
          noPassHold,
+         busy,
+         isActive,
          mySeat,
          showImmediately,
          setPremoveCard,
@@ -1308,7 +1326,14 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       if (isSpectator || conceded) return;
       if (statePhase !== "playing" || stateGameOver) return;
       if (stateWhoseTurn !== mySeat || mySeat === null) return;
-      if (passTransition || noPassHold) return;
+      if (
+         passTransition ||
+         noPassHold ||
+         busy ||
+         isActive() ||
+         eventBufferRef.current.length > 0
+      )
+         return;
 
       const code = premoveCardRef.current;
       if (!code || playInFlightRef.current) return;
@@ -1359,6 +1384,8 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
       conceded,
       passTransition,
       noPassHold,
+      busy,
+      isActive,
       showImmediately,
       setPremoveCard,
    ]);
@@ -1372,15 +1399,25 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
 
    // ── Concede handler ───────────────────────────────────────────────
    const handleConcede = useCallback(() => {
+      if (concedeInFlightRef.current) return;
       setConcedeModalOpen(false);
-      setConceded(true);
+      concedeInFlightRef.current = true;
       sendMultiConcede((ack) => {
-         if (ack?.status === "terminated") {
-            setTerminated(true);
-         }
-         if (gameId) {
-            localStorage.removeItem(MP_TOKEN_KEY(gameId));
-            localStorage.removeItem(MP_SEAT_KEY(gameId));
+         concedeInFlightRef.current = false;
+         if (ack?.status === "conceded" || ack?.status === "terminated") {
+            setConceded(true);
+            if (ack.status === "terminated") {
+               setTerminated(true);
+            }
+            if (gameId) {
+               localStorage.removeItem(MP_TOKEN_KEY(gameId));
+               localStorage.removeItem(MP_SEAT_KEY(gameId));
+            }
+         } else {
+            setError(
+               ack?.message ||
+                  "Could not concede. Please wait to reconnect and try again."
+            );
          }
       });
    }, [gameId]);
@@ -1950,6 +1987,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
                                        ? undefined
                                        : state?.phase === "playing" &&
                                          state.whose_turn === mySeat &&
+                                         !busy &&
                                          !passTransition &&
                                          !noPassHold
                                        ? new Set(legalPlays)

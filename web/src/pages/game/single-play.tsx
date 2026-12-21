@@ -92,6 +92,7 @@ export default function PlayGamePage() {
    const [infoModalOpen, setInfoModalOpen] = useState(false);
    const [concedeModalOpen, setConcedeModalOpen] = useState(false);
    const [conceded, setConceded] = useState(false);
+   const [concedeError, setConcedeError] = useState<string | null>(null);
    const [passSelection, setPassSelection] = useState<Set<string>>(new Set());
    const [roundSummary, setRoundSummary] = useState<{
       deltas: number[];
@@ -123,6 +124,7 @@ export default function PlayGamePage() {
    const pendingStateRef = useRef<GameSocketState | null>(null);
    const lastHumanCardRef = useRef<string | null>(null);
    const playInFlightRef = useRef(false);
+   const concedeInFlightRef = useRef(false);
    const advanceSentRef = useRef(false);
    const stateRef = useRef(state);
    stateRef.current = state;
@@ -326,10 +328,13 @@ export default function PlayGamePage() {
       const unsubError = onGameSocketError((msg: string) => {
          setError(msg);
          playInFlightRef.current = false;
+         lastHumanCardRef.current = null;
       });
 
       const unsubDisconnect = onGameSocketDisconnect(() => {
          setReconnecting(true);
+         playInFlightRef.current = false;
+         lastHumanCardRef.current = null;
       });
 
       const unsubReconnect = onGameSocketReconnect(() => {
@@ -525,33 +530,45 @@ export default function PlayGamePage() {
       ) {
          return;
       }
+      let cancelled = false;
       const t = setTimeout(() => {
-         getGameState(gameId).then((result) => {
-            if (result.ok) {
-               setState(result.data);
-               if (
-                  result.data.phase === "playing" &&
-                  result.data.current_trick
-               ) {
-                  const slots: CurrentTrickSlot[] = [null, null, null, null];
-                  const plays: PlayEvent[] = [];
-                  for (const s of result.data.current_trick) {
-                     if (
-                        s &&
-                        typeof s.player_index === "number" &&
-                        s.player_index >= 0 &&
-                        s.player_index < 4
-                     ) {
-                        slots[s.player_index] = s;
-                        plays.push(s);
+         getGameState(gameId)
+            .then((result) => {
+               if (cancelled) return;
+               if (result.ok) {
+                  playInFlightRef.current = false;
+                  lastHumanCardRef.current = null;
+                  advanceSentRef.current = false;
+                  setState(result.data);
+                  if (
+                     result.data.phase === "playing" &&
+                     result.data.current_trick
+                  ) {
+                     const slots: CurrentTrickSlot[] = [null, null, null, null];
+                     const plays: PlayEvent[] = [];
+                     for (const s of result.data.current_trick) {
+                        if (
+                           s &&
+                           typeof s.player_index === "number" &&
+                           s.player_index >= 0 &&
+                           s.player_index < 4
+                        ) {
+                           slots[s.player_index] = s;
+                           plays.push(s);
+                        }
                      }
+                     setSlots(slots, plays);
                   }
-                  setSlots(slots, plays);
                }
-            }
-         });
+            })
+            .catch(() => {
+               // Transient recovery poll failure; wait for reconnect or reload.
+            });
       }, GAME_POLL_TIMEOUT_MS);
-      return () => clearTimeout(t);
+      return () => {
+         cancelled = true;
+         clearTimeout(t);
+      };
    }, [gameId, state, busy, loading, setSlots]);
 
    // ── Round banner → deal timer ─────────────────────────────────────
@@ -909,11 +926,17 @@ export default function PlayGamePage() {
 
    // ── Concede handler ────────────────────────────────────────────────
    const handleConcede = useCallback(async () => {
-      if (!gameId) return;
-      const res = await concedeGame(gameId, token);
-      setConcedeModalOpen(false);
-      setConceded(true);
-      if (res.ok) {
+      if (!gameId || concedeInFlightRef.current) return;
+      concedeInFlightRef.current = true;
+      setConcedeError(null);
+      try {
+         const res = await concedeGame(gameId, token);
+         setConcedeModalOpen(false);
+         if (!res.ok) {
+            setConcedeError(res.error || "Failed to concede game");
+            return;
+         }
+         setConceded(true);
          for (const unlockId of res.newly_unlocked) {
             const info = resolveUnlockId(unlockId);
             if (info) {
@@ -925,6 +948,13 @@ export default function PlayGamePage() {
                });
             }
          }
+      } catch (e) {
+         setConcedeModalOpen(false);
+         setConcedeError(
+            e instanceof Error ? e.message : "Failed to concede game"
+         );
+      } finally {
+         concedeInFlightRef.current = false;
       }
    }, [gameId, token, addToast]);
 
@@ -1084,6 +1114,11 @@ export default function PlayGamePage() {
                   )}
                   {!roundSummary && isMobile && (
                      <InfoButton onClick={() => setInfoModalOpen(true)} />
+                  )}
+                  {concedeError && (
+                     <p className="text-red-600 text-sm" role="alert">
+                        {concedeError}
+                     </p>
                   )}
                   {infoModalOpen && isMobile && (
                      <InfoModal

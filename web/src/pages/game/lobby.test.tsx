@@ -23,6 +23,7 @@ const mocks = vi.hoisted(() => ({
    connect: vi.fn(),
    disconnect: vi.fn(),
    close: vi.fn(),
+   join: vi.fn(() => true),
    leave: vi.fn(),
    sound: vi.fn(),
 }));
@@ -32,7 +33,7 @@ vi.mock("@/lib/lobbySocket", () => ({
    connectLobby: mocks.connect,
    disconnect: mocks.disconnect,
    sendCloseLobby: mocks.close,
-   sendJoin: vi.fn(),
+   sendJoin: mocks.join,
    leaveLobby: mocks.leave,
    sendStartGame: vi.fn(),
    onLobbyUpdate: (cb: typeof mocks.update) => {
@@ -108,6 +109,8 @@ function renderLobby() {
 
 beforeEach(() => {
    vi.clearAllMocks();
+   mocks.join.mockReset();
+   mocks.join.mockReturnValue(true);
    localStorage.setItem(tokenKey, "host-token");
    mocks.getLobbyState.mockResolvedValue({ ok: true, data: lobby });
 });
@@ -341,4 +344,36 @@ it("does not store multiplayer seat credentials when a visitor receives game_sta
 
    expect(localStorage.getItem("hearts_mp_token_game-spec")).toBeNull();
    expect(localStorage.getItem("hearts_mp_seat_game-spec")).toBeNull();
+});
+
+it("disables seat selection buttons while a join request is in flight and re-enables on error", async () => {
+   localStorage.removeItem(tokenKey);
+   renderLobby();
+   const nameInput = await screen.findByPlaceholderText("Your name");
+   fireEvent.change(nameInput, { target: { value: "Alice" } });
+
+   const buttons = screen.getAllByRole("button", { name: /Select\s*Seat/ });
+   expect(buttons).toHaveLength(3);
+
+   fireEvent.click(buttons[0]);
+   fireEvent.click(buttons[1]);
+
+   expect(mocks.join).toHaveBeenCalledTimes(1);
+   expect(mocks.join).toHaveBeenCalledWith("Alice", undefined, 1);
+   for (const btn of screen.getAllByRole("button", { name: /Select\s*Seat/ })) {
+      expect(btn).toBeDisabled();
+   }
+
+   // On server error, seat buttons re-enable so the visitor can choose another seat.
+   act(() => mocks.error?.("Seat is already taken"));
+   expect(screen.getByRole("alert")).toHaveTextContent("Seat is already taken");
+   const retriedButtons = screen.getAllByRole("button", {
+      name: /Select\s*Seat/,
+   });
+   for (const btn of retriedButtons) {
+      expect(btn).toBeEnabled();
+   }
+   fireEvent.click(retriedButtons[1]);
+   expect(mocks.join).toHaveBeenCalledTimes(2);
+   expect(mocks.join).toHaveBeenLastCalledWith("Alice", undefined, 2);
 });

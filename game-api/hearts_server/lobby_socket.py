@@ -11,6 +11,7 @@ from typing import Dict, Optional, Tuple
 
 from flask import request
 from flask_socketio import emit, join_room, leave_room
+from socketio.exceptions import ConnectionRefusedError
 
 from hearts_server.ai.factory import VALID_DIFFICULTIES
 from hearts_server.lobby import (
@@ -164,8 +165,9 @@ def register_lobby_socket(socketio, app):
 
         lobby = get_lobby(code)
         if lobby is None:
-            emit("error", {"message": "Lobby not found"}, namespace="/lobby")
-            return False
+            raise ConnectionRefusedError(
+                "Lobby not found", {"code": "LOBBY_NOT_FOUND"}
+            )
 
         if lobby.status == "finished":
             join_room(f"lobby:{code}")
@@ -248,18 +250,42 @@ def register_lobby_socket(socketio, app):
         if info is None:
             emit("error", {"message": "Not connected to a lobby"}, namespace="/lobby")
             return
-        code, _ = info
-        name = (data.get("name") if isinstance(data, dict) else "") or ""
-        name = name.strip()
+        code, existing_token = info
+        lobby = get_lobby(code)
+        if lobby is None:
+            emit("error", {"message": "Lobby not found"}, namespace="/lobby")
+            return
+        if existing_token and existing_token in lobby.player_tokens:
+            emit(
+                "error",
+                {"message": "Already seated in this lobby"},
+                namespace="/lobby",
+            )
+            return
+        if not isinstance(data, dict):
+            emit("error", {"message": "Name is required"}, namespace="/lobby")
+            return
+        raw_name = data.get("name")
+        if not isinstance(raw_name, str):
+            emit("error", {"message": "Name is required"}, namespace="/lobby")
+            return
+        name = raw_name.strip()
         if not name:
             emit("error", {"message": "Name is required"}, namespace="/lobby")
             return
-        icon = (data.get("icon") if isinstance(data, dict) else "") or "user"
-        raw_seat = data.get("seat_preference") if isinstance(data, dict) else None
-        try:
-            seat_preference = int(raw_seat) if raw_seat is not None else None
-        except (ValueError, TypeError):
+        raw_icon = data.get("icon")
+        if raw_icon is not None and not isinstance(raw_icon, str):
+            emit("error", {"message": "Invalid icon"}, namespace="/lobby")
+            return
+        icon = (raw_icon.strip() if isinstance(raw_icon, str) else "") or "user"
+        raw_seat = data.get("seat_preference")
+        if raw_seat is None:
             seat_preference = None
+        elif isinstance(raw_seat, bool) or not isinstance(raw_seat, int):
+            emit("error", {"message": "Invalid seat number"}, namespace="/lobby")
+            return
+        else:
+            seat_preference = raw_seat
 
         try:
             from hearts_server.game_limits import ensure_capacity, open_games, principal
