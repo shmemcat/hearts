@@ -1,12 +1,12 @@
-// Hearts Arena WASI WebAssembly port of Emily's Hard AI:
+// Hearts Arena WASI WebAssembly port of Emily's upgraded Hard AI (v3):
 // - Full INIT key=value rule parsing (Standard, Omnibus J♦=-10, Moon -26, end=50/100,
 //   pass variants, and forward-compatible unknown rule logging)
-// - 286-combo pass evaluation (_hand_danger, Omnibus-aware when J♦ = -10)
-// - Fixed determinized Monte Carlo (excludes all played cards, tracks all
-//   voids including 4th-card plays, and pins still-unplayed passed cards
-//   to the pass recipient)
-// - Zero-allocation u64 bitmask Medium rollouts + Moon-seeking rollouts with
-//   Common Random Numbers across candidate moves
+// - Upgraded 286-combo pass evaluation: minor-suit high-card scoring, pass-direction
+//   refinement, moon-hand preservation, and Omnibus J♦/high-diamond valuation
+// - Fixed determinized Monte Carlo with void tracking (all 4 plays), played-card
+//   exclusion, passed-card pinning, Common Random Numbers, and equivalent-card pruning
+// - Zero-allocation u64 bitmask rollouts with tiered safe leads, QS self-dump guard,
+//   opponent moon defense, moon-seeking rollouts, and Omnibus J♦ awareness
 // - Arena match-win scoring (1st-place-only at endScore with unique lowest score)
 // - Fuel-paced world count so it never forfeits on instruction budget
 
@@ -58,6 +58,7 @@ const LOW_SPADES_MASK: u64 = ((<u64>1 << 10) - 1) << 26;
 const HIGH_SPADES_MASK: u64 = BIT_KS | BIT_AS;
 
 const MOON_THRESHOLD: f64 = 15.0;
+const PASS_MOON_THRESHOLD: f64 = 18.0;
 
 // ---------------------------------------------------------------------------
 // Fast deterministic 64-bit PRNG (xorshift64*)
@@ -203,80 +204,120 @@ function legalPlaysMask(
 }
 
 // ---------------------------------------------------------------------------
-// Hard Pass Strategy (all C(13, 3) = 286 combinations)
+// Upgraded Hard Pass Strategy (all C(13, 3) = 286 combinations)
 // ---------------------------------------------------------------------------
 
 function handDanger(hand: u64, omnibus: bool): f64 {
   let score: f64 = 0.0;
 
+  const lowSpades = <i32>popcnt<u64>(hand & LOW_SPADES_MASK);
+
+  // QS danger (mitigated by having low spades to cover)
   if ((hand & BIT_QS) != 0) {
-    const lowSpades = <i32>popcnt<u64>(hand & LOW_SPADES_MASK);
-    const qsDanger = 15.0 - <f64>lowSpades * 2.0;
-    score += qsDanger > 5.0 ? qsDanger : 5.0;
+    const qsDanger = 15.0 - <f64>lowSpades * 2.5;
+    score += qsDanger > 4.0 ? qsDanger : 4.0;
   }
 
-  if ((hand & BIT_KS) != 0) score += 10.0;
-  if ((hand & BIT_AS) != 0) score += 10.0;
+  // King / Ace of spades sit above QS
+  const extraLow = lowSpades > 3 ? lowSpades - 3 : 0;
+  let highSpadeDanger = 10.0 - <f64>extraLow * 1.5;
+  if (highSpadeDanger < 5.5) highSpadeDanger = 5.5;
+  if ((hand & BIT_KS) != 0) score += highSpadeDanger;
+  if ((hand & BIT_AS) != 0) score += highSpadeDanger;
 
-  // High hearts: ranks > 6 (7H..AH => internal ranks 5..12)
-  let hMask = (hand & MASK_HEARTS) >> 39;
-  // Shift past 2H..6H (5 bits)
-  hMask >>= 5;
-  let rOffset: i32 = 1; // 7H => (7-6)=1, ..., AH => (14-6)=8
-  while (hMask != 0) {
-    if ((hMask & 1) != 0) {
-      score += <f64>rOffset * 0.8;
+  // Per-card rank penalties across all 4 suits (matches site HardPassStrategy)
+  let m = hand;
+  while (m != 0) {
+    const c = lowestBit(m);
+    m &= m - 1;
+    const s = c / 13;
+    const rank2_14 = (c % 13) + 2;
+
+    if (s == SUIT_HEARTS) {
+      if (rank2_14 > 6) {
+        score += <f64>(rank2_14 - 6) * 1.1;
+      } else {
+        score += <f64>rank2_14 * 0.03;
+      }
+    } else if (s == SUIT_CLUBS || s == SUIT_DIAMONDS) {
+      if (rank2_14 >= 10) {
+        score += <f64>(rank2_14 - 8) * 0.9;
+      } else if (rank2_14 >= 7) {
+        score += <f64>(rank2_14 - 6) * 0.25;
+      } else {
+        score += <f64>rank2_14 * 0.02;
+      }
+    } else if (rank2_14 < 12) {
+      // Low spades monotonic tie-breaker
+      score += <f64>rank2_14 * 0.03;
     }
-    hMask >>= 1;
-    rOffset++;
   }
 
   if (omnibus) {
     // Under jack_of_diamonds=-10, keeping J♦ (with diamond guards) and high
-    // diamonds to capture/protect J♦ is valuable.
+    // diamonds to capture/protect J♦ outweighs their normal minor-suit danger.
     if ((hand & BIT_JD) != 0) {
       const otherDiamonds = <i32>popcnt<u64>((hand & MASK_DIAMONDS) & ~BIT_JD);
       const guard = otherDiamonds < 3 ? otherDiamonds : 3;
-      score -= 7.0 + <f64>guard * 1.5;
+      score -= 10.0 + <f64>guard * 1.5;
     }
-    if ((hand & BIT_AD) != 0) score -= 2.5;
-    if ((hand & BIT_KD) != 0) score -= 2.0;
-    if ((hand & BIT_QD) != 0) score -= 1.0;
+    if ((hand & BIT_AD) != 0) score -= 6.5;
+    if ((hand & BIT_KD) != 0) score -= 5.5;
+    if ((hand & BIT_QD) != 0) score -= 3.5;
   }
 
-  let suitsPresent: i32 = 0;
+  // Suit void & short-suit bonuses (weighted so voiding rags doesn't outweigh dumping honors)
+  const hasQS = (hand & BIT_QS) != 0;
   for (let s = 0; s < 4; s++) {
     const count = <i32>popcnt<u64>(hand & SUIT_MASKS[s]);
-    if (count > 0) {
-      suitsPresent++;
-      if (count == 1) score -= 3.0;
-      else if (count == 2) score -= 1.0;
+    if (count == 0) {
+      if (s == SUIT_CLUBS || s == SUIT_DIAMONDS) score -= 4.5;
+      else if (s == SUIT_SPADES) score -= 3.5;
+      else score -= 2.0;
+    } else if (count == 1) {
+      if (s == SUIT_CLUBS || s == SUIT_DIAMONDS) score -= 2.5;
+      else if (s == SUIT_SPADES && !hasQS) score -= 1.5;
+    } else if (count == 2 && (s == SUIT_CLUBS || s == SUIT_DIAMONDS)) {
+      score -= 0.8;
     }
   }
-  score -= <f64>(4 - suitsPresent) * 5.0;
 
   return score;
 }
 
-// ---------------------------------------------------------------------------
-// Moon potential heuristic (_moon_score)
-// ---------------------------------------------------------------------------
-
-function moonScore(
-  hand: u64,
-  roundPenalties: StaticArray<i32>,
-  player: i32
+@inline
+function directionAdjustment(
+  c0: i32,
+  c1: i32,
+  c2: i32,
+  passedToSeat: i32
 ): f64 {
-  const total =
-    roundPenalties[0] +
-    roundPenalties[1] +
-    roundPenalties[2] +
-    roundPenalties[3];
-  const myPts = roundPenalties[player];
-  if (total - myPts > 0) return 0.0;
-  if (myPts >= 10) return MOON_THRESHOLD + 1.0;
-  if (hand == 0) return 0.0;
+  if (passedToSeat == 1) {
+    // Passing LEFT: prefer keeping 2♣, slightly cautious passing high hearts left
+    let adj: f64 = 0.0;
+    if (c0 == CARD_2C || c1 == CARD_2C || c2 == CARD_2C) adj += 0.35;
+    if (cardSuit(c0) == SUIT_HEARTS && cardRank(c0) >= 10) adj += 0.15;
+    if (cardSuit(c1) == SUIT_HEARTS && cardRank(c1) >= 10) adj += 0.15;
+    if (cardSuit(c2) == SUIT_HEARTS && cardRank(c2) >= 10) adj += 0.15;
+    return adj;
+  }
+  if (passedToSeat == 3) {
+    // Passing RIGHT: favorable to pass high honors right
+    let adj: f64 = 0.0;
+    if (cardRank(c0) >= 10) adj -= 0.15;
+    if (cardRank(c1) >= 10) adj -= 0.15;
+    if (cardRank(c2) >= 10) adj -= 0.15;
+    return adj;
+  }
+  return 0.0;
+}
 
+// ---------------------------------------------------------------------------
+// Moon potential & threat heuristics
+// ---------------------------------------------------------------------------
+
+function moonScoreHandOnly(hand: u64): f64 {
+  if (hand == 0) return 0.0;
   let score: f64 = 0.0;
   for (let s = 0; s < 4; s++) {
     const sm = (hand & SUIT_MASKS[s]) >> (<u64>(s * 13));
@@ -292,63 +333,89 @@ function moonScore(
 
   score += <f64>popcnt<u64>(hand & MASK_HEARTS) * 0.5;
   if ((hand & BIT_QS) != 0) score += 2.0;
-
   return score;
+}
+
+function moonScore(
+  hand: u64,
+  roundPenalties: StaticArray<i32>,
+  player: i32
+): f64 {
+  const total =
+    roundPenalties[0] +
+    roundPenalties[1] +
+    roundPenalties[2] +
+    roundPenalties[3];
+  const myPts = roundPenalties[player];
+  if (total - myPts > 0) return 0.0;
+  if (myPts >= 10) return MOON_THRESHOLD + 1.0;
+  return moonScoreHandOnly(hand);
+}
+
+@inline
+function findMoonThreat(roundPenalties: StaticArray<i32>): i32 {
+  const total =
+    roundPenalties[0] +
+    roundPenalties[1] +
+    roundPenalties[2] +
+    roundPenalties[3];
+  if (total < 10) return -1;
+  for (let i = 0; i < 4; i++) {
+    if (roundPenalties[i] == total) return i;
+  }
+  return -1;
 }
 
 // ---------------------------------------------------------------------------
 // Rollout strategies (zero-allocation bitmask implementations)
 // ---------------------------------------------------------------------------
 
-// Priority suit order scratch for Medium lead
-const LEAD_ORDER = new StaticArray<i32>(4);
+// Priority suit scratch for tiered safe leads
+const LEAD_TIER = new StaticArray<i32>(3);
 
 function mediumChoosePlay(
   legal: u64,
   trickLen: i32,
   leadSuit: i32,
   highCardInLead: i32,
+  trickWinner: i32,
   heartsBroken: bool,
   simPlayedMask: u64,
   omnibus: bool,
   trickHasJD: bool,
-  trickPenalties: i32
+  trickPenalties: i32,
+  curSeat: i32,
+  moonThreat: i32
 ): i32 {
   if (popcnt<u64>(legal) == 1) return lowestBit(legal);
 
   if (trickLen == 0) {
-    // Leading
+    // Tiered safe lead: safe non-point suits -> hearts (when broken) -> fallback
     const qsOut = (legal & BIT_QS) == 0 && (simPlayedMask & BIT_QS) == 0;
-    let nOrder: i32 = 0;
-    let addedMask: i32 = 0;
+    let nTier: i32 = 0;
 
-    if ((legal & MASK_CLUBS) != 0) {
-      LEAD_ORDER[nOrder++] = SUIT_CLUBS;
-      addedMask |= 1 << SUIT_CLUBS;
-    }
-    if ((legal & MASK_DIAMONDS) != 0) {
-      LEAD_ORDER[nOrder++] = SUIT_DIAMONDS;
-      addedMask |= 1 << SUIT_DIAMONDS;
-    }
-    if (!qsOut && (legal & MASK_SPADES) != 0) {
-      LEAD_ORDER[nOrder++] = SUIT_SPADES;
-      addedMask |= 1 << SUIT_SPADES;
-    }
-    if (heartsBroken && (legal & MASK_HEARTS) != 0) {
-      LEAD_ORDER[nOrder++] = SUIT_HEARTS;
-      addedMask |= 1 << SUIT_HEARTS;
-    }
-    if ((addedMask & (1 << SUIT_SPADES)) == 0 && (legal & MASK_SPADES) != 0) {
-      LEAD_ORDER[nOrder++] = SUIT_SPADES;
-    }
-    if ((addedMask & (1 << SUIT_HEARTS)) == 0 && (legal & MASK_HEARTS) != 0) {
-      LEAD_ORDER[nOrder++] = SUIT_HEARTS;
+    // Tier 1: safe suits (Clubs, Diamonds, and Spades only if QS is already played & not held)
+    if ((legal & MASK_CLUBS) != 0) LEAD_TIER[nTier++] = SUIT_CLUBS;
+    if ((legal & MASK_DIAMONDS) != 0) LEAD_TIER[nTier++] = SUIT_DIAMONDS;
+    if ((legal & MASK_SPADES) != 0 && !qsOut && (legal & BIT_QS) == 0) {
+      LEAD_TIER[nTier++] = SUIT_SPADES;
     }
 
-    let bestSuit = LEAD_ORDER[0];
+    // Tier 2: broken hearts
+    if (nTier == 0 && heartsBroken && (legal & MASK_HEARTS) != 0) {
+      LEAD_TIER[nTier++] = SUIT_HEARTS;
+    }
+
+    // Tier 3: fallback (risky spades or remaining hearts)
+    if (nTier == 0) {
+      if ((legal & MASK_SPADES) != 0) LEAD_TIER[nTier++] = SUIT_SPADES;
+      if ((legal & MASK_HEARTS) != 0) LEAD_TIER[nTier++] = SUIT_HEARTS;
+    }
+
+    let bestSuit = LEAD_TIER[0];
     let bestCount = <i32>popcnt<u64>(legal & SUIT_MASKS[bestSuit]);
-    for (let i = 1; i < nOrder; i++) {
-      const s = LEAD_ORDER[i];
+    for (let i = 1; i < nTier; i++) {
+      const s = LEAD_TIER[i];
       const cnt = <i32>popcnt<u64>(legal & SUIT_MASKS[s]);
       if (cnt > bestCount) {
         bestCount = cnt;
@@ -356,7 +423,7 @@ function mediumChoosePlay(
       }
     }
 
-    let suitMask = legal & SUIT_MASKS[bestSuit];
+    const suitMask = legal & SUIT_MASKS[bestSuit];
     let avoidMask = BIT_QS;
     if (omnibus) avoidMask |= BIT_JD;
     const preferred = suitMask & ~avoidMask;
@@ -365,6 +432,19 @@ function mediumChoosePlay(
 
   const inSuit = legal & SUIT_MASKS[leadSuit];
   if (inSuit != 0) {
+    // Opponent moon defense: if a moon-threatening opponent is winning a trick
+    // with points (or a heart lead), overtake to break their moon instead of ducking!
+    if (
+      moonThreat >= 0 &&
+      moonThreat != curSeat &&
+      trickWinner == moonThreat &&
+      (trickPenalties > 0 || leadSuit == SUIT_HEARTS)
+    ) {
+      const aboveMask: u64 = ~(((<u64>1) << (highCardInLead + 1)) - 1);
+      const breakMoon = inSuit & aboveMask & ~BIT_QS;
+      if (breakMoon != 0) return highestBit(breakMoon);
+    }
+
     // Omnibus awareness on a Diamonds trick: grab J♦ when profitable, protect J♦ when ducking
     if (omnibus && leadSuit == SUIT_DIAMONDS) {
       if (trickHasJD && trickPenalties <= 5) {
@@ -392,6 +472,7 @@ function mediumChoosePlay(
       }
       return highestBit(below);
     }
+
     // Forced to overtake: never dump QS onto our own winning trick if another spade exists,
     // and under Omnibus avoid throwing J♦ into a losing spot when another diamond exists.
     let safeAbove = inSuit & ~BIT_QS;
@@ -407,7 +488,17 @@ function mediumChoosePlay(
     return highestBit(safeAbove);
   }
 
-  // Void in lead suit: dump priority QS -> highest Heart -> KS/AS -> highest rank
+  // Void in lead suit:
+  // Opponent moon defense: do not feed penalty points to a moon-threatening winner!
+  if (moonThreat >= 0 && moonThreat != curSeat && trickWinner == moonThreat) {
+    let nonPenalty = legal & ~POINT_MASK;
+    if (omnibus && (nonPenalty & BIT_JD) != 0 && (nonPenalty & ~BIT_JD) != 0) {
+      nonPenalty &= ~BIT_JD;
+    }
+    if (nonPenalty != 0) return highestRankCard(nonPenalty);
+  }
+
+  // Normal dump priority: QS -> highest Heart -> KS/AS -> highest rank.
   // Under Omnibus, keep J♦ if any other card can be dumped.
   let dumpPool = legal;
   if (omnibus && (dumpPool & BIT_JD) != 0 && (dumpPool & ~BIT_JD) != 0) {
@@ -644,24 +735,58 @@ class HardBot {
       m &= m - 1;
     }
 
-    const omnibus = this.jackOfDiamonds < 0;
-    let bestScore: f64 = 1e30;
-    let bi: i32 = 0;
-    let bj: i32 = 1;
-    let bk: i32 = 2;
+    let bi: i32 = PASS_CARDS_BUF[0];
+    let bj: i32 = PASS_CARDS_BUF[1];
+    let bk: i32 = PASS_CARDS_BUF[2];
 
-    for (let i = 0; i < n; i++) {
-      const biBit = (<u64>1) << PASS_CARDS_BUF[i];
-      for (let j = i + 1; j < n; j++) {
-        const bijBit = biBit | ((<u64>1) << PASS_CARDS_BUF[j]);
-        for (let k = j + 1; k < n; k++) {
-          const tripleBit = bijBit | ((<u64>1) << PASS_CARDS_BUF[k]);
-          const danger = handDanger(this.myHand ^ tripleBit, omnibus);
-          if (danger < bestScore) {
-            bestScore = danger;
-            bi = PASS_CARDS_BUF[i];
-            bj = PASS_CARDS_BUF[j];
-            bk = PASS_CARDS_BUF[k];
+    // Preserve strong moon-shooting hands instead of breaking them apart
+    if (moonScoreHandOnly(this.myHand) >= PASS_MOON_THRESHOLD) {
+      let bestMoon: f64 = -1e30;
+      for (let i = 0; i < n; i++) {
+        const ci = PASS_CARDS_BUF[i];
+        const biBit = (<u64>1) << ci;
+        const ri = cardRank(ci) + 2;
+        for (let j = i + 1; j < n; j++) {
+          const cj = PASS_CARDS_BUF[j];
+          const bijBit = biBit | ((<u64>1) << cj);
+          const rij = ri + cardRank(cj) + 2;
+          for (let k = j + 1; k < n; k++) {
+            const ck = PASS_CARDS_BUF[k];
+            const tripleBit = bijBit | ((<u64>1) << ck);
+            const rankSum = rij + cardRank(ck) + 2;
+            const moonVal =
+              moonScoreHandOnly(this.myHand ^ tripleBit) - <f64>rankSum * 0.05;
+            if (moonVal > bestMoon) {
+              bestMoon = moonVal;
+              bi = ci;
+              bj = cj;
+              bk = ck;
+            }
+          }
+        }
+      }
+    } else {
+      const omnibus = this.jackOfDiamonds < 0;
+      let bestScore: f64 = 1e30;
+
+      for (let i = 0; i < n; i++) {
+        const ci = PASS_CARDS_BUF[i];
+        const biBit = (<u64>1) << ci;
+        for (let j = i + 1; j < n; j++) {
+          const cj = PASS_CARDS_BUF[j];
+          const bijBit = biBit | ((<u64>1) << cj);
+          for (let k = j + 1; k < n; k++) {
+            const ck = PASS_CARDS_BUF[k];
+            const tripleBit = bijBit | ((<u64>1) << ck);
+            const danger =
+              handDanger(this.myHand ^ tripleBit, omnibus) +
+              directionAdjustment(ci, cj, ck, this.passedToSeat);
+            if (danger < bestScore) {
+              bestScore = danger;
+              bi = ci;
+              bj = cj;
+              bk = ck;
+            }
           }
         }
       }
@@ -671,6 +796,51 @@ class HardBot {
     this.myHand &= ~passMask;
     this.passedCardsMask = passMask;
     return formatCard(bi) + " " + formatCard(bj) + " " + formatCard(bk);
+  }
+
+  /**
+   * Prune runs of strategically equivalent legal cards into LEGAL_BUF.
+   * Two legal cards of the same suit are equivalent if neither is Q♠ (nor J♦
+   * under Omnibus) and every rank strictly between them is already in our hand
+   * or in completed tricks (cards on the current trick are NOT counted as
+   * known-between because straddling them changes who wins this trick).
+   */
+  private extractPrunedCandidates(legal: u64): i32 {
+    const omnibus = this.jackOfDiamonds < 0;
+    let currentTrickMask: u64 = 0;
+    for (let i = 0; i < this.trickLen; i++) {
+      currentTrickMask |= (<u64>1) << this.trickCards[i];
+    }
+    const knownBetweenMask = this.myHand | (this.playedMask & ~currentTrickMask);
+
+    let nOut: i32 = 0;
+    for (let s = 0; s < 4; s++) {
+      let sm = legal & SUIT_MASKS[s];
+      if (sm == 0) continue;
+      let prev: i32 = -1;
+      while (sm != 0) {
+        const c = lowestBit(sm);
+        sm &= sm - 1;
+        const special =
+          c == CARD_QS ||
+          prev == CARD_QS ||
+          (omnibus && (c == CARD_JD || prev == CARD_JD));
+        if (prev < 0 || special) {
+          LEGAL_BUF[nOut++] = c;
+          prev = c;
+          continue;
+        }
+        // Check if every bit strictly between prev and c is set in knownBetweenMask
+        const betweenMask: u64 =
+          (((<u64>1) << c) - 1) & ~(((<u64>1) << (prev + 1)) - 1);
+        if ((betweenMask & ~knownBetweenMask) == 0) {
+          continue;
+        }
+        LEGAL_BUF[nOut++] = c;
+        prev = c;
+      }
+    }
+    return nOut;
   }
 
   private determinize(): void {
@@ -862,7 +1032,8 @@ class HardBot {
       );
       if (legal == 0) break;
 
-      if (moonMode && curSeat == 0) {
+      const moonThreat = findMoonThreat(SIM_ROUND_PENALTIES);
+      if ((moonMode && curSeat == 0) || curSeat == moonThreat) {
         card = moonChoosePlay(legal, simTrickLen, leadSuit, highCard);
       } else {
         card = mediumChoosePlay(
@@ -870,11 +1041,14 @@ class HardBot {
           simTrickLen,
           leadSuit,
           highCard,
+          trickWinner,
           simHeartsBroken,
           simPlayed,
           omnibus,
           trickHasJD,
-          trickPts
+          trickPts,
+          curSeat,
+          moonThreat
         );
       }
     }
@@ -955,13 +1129,7 @@ class HardBot {
       this.trickNo
     );
 
-    // Unpack legal plays
-    let nLegal: i32 = 0;
-    let m = legal;
-    while (m != 0) {
-      LEGAL_BUF[nLegal++] = lowestBit(m);
-      m &= m - 1;
-    }
+    const nLegal = this.extractPrunedCandidates(legal);
 
     let chosen: i32;
     if (nLegal == 1) {
@@ -969,13 +1137,18 @@ class HardBot {
     } else if (fuelDecision < 400_000_000 || fuelHand < 400_000_000) {
       // Emergency fuel guard: instant Medium heuristic play
       let highCard: i32 = -1;
+      let trickWinner: i32 = 0;
       let trickHasJD: bool = false;
       let trickPts: i32 = 0;
       if (this.trickLen > 0) {
         highCard = this.trickCards[0];
+        trickWinner = this.trickPlayers[0];
         for (let i = 0; i < this.trickLen; i++) {
           const c = this.trickCards[i];
-          if (cardSuit(c) == leadSuit && c > highCard) highCard = c;
+          if (cardSuit(c) == leadSuit && c > highCard) {
+            highCard = c;
+            trickWinner = this.trickPlayers[i];
+          }
           if (c == CARD_JD) trickHasJD = true;
           else if (cardSuit(c) == SUIT_HEARTS) trickPts += 1;
           else if (c == CARD_QS) trickPts += 13;
@@ -986,23 +1159,26 @@ class HardBot {
         this.trickLen,
         leadSuit,
         highCard,
+        trickWinner,
         this.heartsBroken,
         this.playedMask,
         this.jackOfDiamonds < 0,
         trickHasJD,
-        trickPts
+        trickPts,
+        0,
+        findMoonThreat(this.roundPenalties)
       );
     } else {
       // Adaptive world count paced strictly by fuel (no wall-clock in WASI).
-      // Common Random Numbers evaluates all legal candidates on the exact same
-      // determinized worlds, reducing variance and avoiding redundant shuffles.
+      // Equivalent-card pruning + Common Random Numbers lets us run deeper
+      // search while staying comfortably within ~10-15% of the hand fuel budget.
       const tryMoon =
         moonScore(this.myHand, this.roundPenalties, 0) >= MOON_THRESHOLD;
 
-      let numWorlds: i32 = tryMoon ? 350 : 600;
+      let numWorlds: i32 = tryMoon ? 400 : 750;
       if (fuelHand < 1_500_000_000) numWorlds = 60;
       else if (fuelHand < 3_000_000_000) numWorlds = 150;
-      else if (fuelHand < 5_000_000_000) numWorlds = tryMoon ? 200 : 300;
+      else if (fuelHand < 5_000_000_000) numWorlds = tryMoon ? 220 : 350;
 
       for (let idx = 0; idx < nLegal; idx++) {
         CANDIDATE_NORM_TOTAL[idx] = 0.0;
