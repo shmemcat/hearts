@@ -1,13 +1,11 @@
 """Disposable independent Hearts process for the shared-account rehearsal."""
 
-import eventlet
-
-eventlet.monkey_patch()
-
 import json
 from pathlib import Path
 import re
 import sys
+import threading
+import time
 
 from flask import request
 from sqlalchemy import event
@@ -61,13 +59,13 @@ original = provider._call
 
 
 def outside_lock(*args, **kwargs):
-    assert app.extensions["game_account_gate"].owner is None
+    assert app.extensions["game_account_gate"].owner != threading.get_ident()
     return original(*args, **kwargs)
 
 
 provider._call = outside_lock
 socketio = app.extensions["socketio"]
-socketio.sleep = lambda seconds: eventlet.sleep(
+socketio.sleep = lambda seconds: time.sleep(
     min(seconds, 0.001) if seconds < 30 else seconds
 )
 
@@ -95,5 +93,10 @@ def state():
 
 
 socketio.run(
-    app, host="127.0.0.1", port=int(port), use_reloader=False, log_output=False
+    app,
+    host="127.0.0.1",
+    port=int(port),
+    use_reloader=False,
+    log_output=False,
+    allow_unsafe_werkzeug=True,
 )

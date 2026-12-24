@@ -29,18 +29,30 @@ def test_post_game_disconnect_timeout_emits_host_changed_to_multi(app, monkeypat
     lob.previous_game_id = "prev-game-timeout"
 
     emitted = []
-    tasks = []
+    timers = []
 
     class FakeSocketIO:
-        def sleep(self, _seconds):
-            pass
-
         def emit(self, event, data, **kwargs):
             emitted.append((event, data, kwargs))
 
-        def start_background_task(self, fn, *args, **kwargs):
-            tasks.append((fn, args, kwargs))
+    class FakeTimer:
+        def __init__(self, delay, callback):
+            self.delay = delay
+            self.callback = callback
+            self.cancelled = False
 
+        def start(self):
+            return self
+
+        def cancel(self):
+            self.cancelled = True
+
+    def create_timer(delay, callback):
+        timer = FakeTimer(delay, callback)
+        timers.append(timer)
+        return timer
+
+    monkeypatch.setattr(lobby_socket, "_create_timer", create_timer)
     fake_io = FakeSocketIO()
     # Keep Bob connected on /multi (retained group) while host Alice disconnects.
     mp._sid_to_game["bob-sid"] = {
@@ -51,14 +63,12 @@ def test_post_game_disconnect_timeout_emits_host_changed_to_multi(app, monkeypat
     }
     try:
         lobby_socket.schedule_lobby_disconnect(lob, lob.host_token, fake_io, app)
-        assert len(tasks) == 1
-        fn, args, kwargs = tasks[0]
-        fn(*args, **kwargs)
+        assert len(timers) == 1
+        timers[0].callback(timers[0])
     finally:
         mp._sid_to_game.pop("bob-sid", None)
         lobby.reset_store()
-        lobby_socket._lobby_departures.clear()
-        lobby_socket._empty_lobbies.clear()
+        lobby_socket.cancel_all_lobby_timers()
 
     assert lob.host_token == tok1
     assert any(

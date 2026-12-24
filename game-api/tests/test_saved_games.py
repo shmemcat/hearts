@@ -40,22 +40,22 @@ def test_multiplayer_list_restores_only_the_owners_active_seat_and_excludes_lobb
     assert client.get("/games/saved", headers=auth_headers("legacy-42")).json["games"] == []
 
 
-def test_waiting_lobby_closes_after_last_connection_but_reconnect_cancels_cleanup(lobby_sockets, monkeypatch, default_test_app):
-    connect, _ = lobby_sockets
-    socketio = default_test_app.extensions["socketio"]
-    tasks, delays = [], []
-    monkeypatch.setattr(socketio, "start_background_task", lambda fn: tasks.append(fn))
-    monkeypatch.setattr(socketio, "sleep", delays.append)
+def test_waiting_lobby_closes_after_last_connection_but_reconnect_cancels_cleanup(lobby_sockets):
+    connect, timers = lobby_sockets
     lobby = create_lobby("Host")
     first = connect(lobby, lobby.host_token)
     first.disconnect(namespace="/lobby")
+    assert len(timers) == 1
     returning = connect(lobby, lobby.host_token)
-    tasks.pop(0)()
+    assert timers[0].cancelled
+    # Even if callback runs concurrently after cancellation, state is preserved.
+    timers[0].callback(timers[0])
     assert get_lobby(lobby.code) is not None
     returning.disconnect(namespace="/lobby")
-    tasks.pop(0)()
+    assert len(timers) == 2
+    timers[1].fire()
     assert get_lobby(lobby.code) is None
-    assert delays == [120, 120]
+    assert [t.delay for t in timers] == [120, 120]
 
 
 def test_guest_catalog_requires_the_exact_guest_membership(app, client):
@@ -76,12 +76,8 @@ def test_guest_catalog_requires_the_exact_guest_membership(app, client):
 
 
 @pytest.mark.parametrize("guest_also_leaves", [False, True])
-def test_waiting_member_expires_after_two_minutes_and_host_migrates_without_closing_the_lobby(lobby_sockets, monkeypatch, default_test_app, guest_also_leaves):
-    connect, _ = lobby_sockets
-    socketio = default_test_app.extensions["socketio"]
-    tasks, delays = [], []
-    monkeypatch.setattr(socketio, "start_background_task", lambda fn: tasks.append(fn))
-    monkeypatch.setattr(socketio, "sleep", delays.append)
+def test_waiting_member_expires_after_two_minutes_and_host_migrates_without_closing_the_lobby(lobby_sockets, guest_also_leaves):
+    connect, timers = lobby_sockets
     lobby = create_lobby("Host")
     _, guest_token = join_lobby(lobby.code, "Guest")
     host = connect(lobby, lobby.host_token)
@@ -89,17 +85,17 @@ def test_waiting_member_expires_after_two_minutes_and_host_migrates_without_clos
     guest = connect(lobby, guest_token)
     original_host = lobby.host_token
     host.disconnect(namespace="/lobby")
-    assert tasks == []
+    assert timers == []
     other_tab.disconnect(namespace="/lobby")
     assert original_host in lobby.player_tokens
     if guest_also_leaves:
         guest.disconnect(namespace="/lobby")
-    tasks.pop(0)()
+    timers[0].fire()
     assert get_lobby(lobby.code).status == "waiting"
     assert original_host not in lobby.player_tokens and lobby.host_token == guest_token
     if not guest_also_leaves:
         guest.disconnect(namespace="/lobby")
     assert get_lobby(lobby.code) is not None
-    tasks.pop(0)()
+    timers[1].fire()
     assert get_lobby(lobby.code) is None
-    assert delays == [120, 120]
+    assert [t.delay for t in timers] == [120, 120]

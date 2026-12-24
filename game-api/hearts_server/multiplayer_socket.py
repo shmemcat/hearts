@@ -10,7 +10,6 @@ from hearts_server.runtime import runtime_state
 
 import logging
 import json
-import eventlet
 from typing import Any, Dict, Optional, Set, Tuple
 
 from flask import current_app, request
@@ -65,7 +64,7 @@ _spectator_sids: Dict[str, Set[str]] = runtime_state(
     "hearts_server.multi_spectator_sids"
 )
 
-# player_token -> eventlet.GreenThread for disconnect timers
+# player_token -> cancelable timer for disconnect timers
 _disconnect_timers: Dict[str, Any] = runtime_state(
     "hearts_server.multi_disconnect_timers"
 )
@@ -79,7 +78,7 @@ _idle_timers: Dict[str, Dict[int, Any]] = runtime_state(
     "hearts_server.multi_idle_timers"
 )
 
-# game_id -> {seat_index -> eventlet.GreenThread} for idle warning timers
+# game_id -> {seat_index -> cancelable timer} for idle warning timers
 _idle_warning_timers: Dict[str, Dict[int, Any]] = runtime_state(
     "hearts_server.multi_idle_warning_timers"
 )
@@ -275,8 +274,11 @@ def _on_game_complete(game_id: str, runner: MultiplayerRunner, socketio) -> None
         if active.lobby_code:
             lobby = get_lobby(active.lobby_code)
             if lobby:
+                from hearts_server.lobby_socket import cancel_lobby_timers
+
                 lobby.status = "waiting"
                 close_lobby(lobby.code, lobby.host_token)
+                cancel_lobby_timers(lobby.code)
                 socketio.emit("lobby_closed", {}, room=f"lobby:{lobby.code}", namespace="/lobby")
         socketio.emit("game_terminated", {}, room=_room(game_id), namespace="/multi")
         _delete_game(game_id, runner=runner, reason="cancelled")

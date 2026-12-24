@@ -63,7 +63,12 @@ def _monthly_query(category: str) -> list[dict]:
 
 def _with_profiles(rows):
     profiles = accounts().public_profiles([row[0] for row in rows])
-    visible = [(profiles[uid], count) for uid, count in rows if uid in profiles][:10]
+    visible = [
+        (profiles[uid], count)
+        for uid, count in rows
+        if uid in profiles and profiles[uid].email_verified
+    ]
+    visible.sort(key=lambda item: (-item[1], item[0].username.lower(), item[0].id))
     return [
         dict(
             rank=index + 1,
@@ -71,7 +76,7 @@ def _with_profiles(rows):
             profile_icon=user.profile_icon,
             games_won=count,
         )
-        for index, (user, count) in enumerate(visible)
+        for index, (user, count) in enumerate(visible[:10])
     ]
 
 
@@ -99,7 +104,11 @@ def _achievement_rankings():
     deleted = deleted_user_ids([uid for uid, _ in rows])
     rows = [(uid, count) for uid, count in rows if uid not in deleted]
     profiles = accounts().public_profiles([uid for uid, _ in rows])
-    visible = [(profiles[uid], count) for uid, count in rows if uid in profiles]
+    visible = [
+        (profiles[uid], count)
+        for uid, count in rows
+        if uid in profiles and profiles[uid].email_verified
+    ]
     visible.sort(key=lambda item: (-item[1], item[0].username.lower(), item[0].id))
     return [dict(rank=i + 1, username=user.username, profile_icon=user.profile_icon, achievement_count=count)
             for i, (user, count) in enumerate(visible[:10])]

@@ -102,7 +102,7 @@ def test_no_account_or_euchre_dependency_and_startup_has_no_ddl():
 import importlib.abc, sys
 class BlockOtherServices(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in {'hearts','euchre_server','cards_accounts','jwt','argon2'}:
+        if fullname.split('.')[0] in {'hearts','euchre_server','cards_accounts','jwt','argon2','eventlet','greenlet'}:
             raise AssertionError('Unexpected dependency: ' + fullname)
 sys.meta_path.insert(0, BlockOtherServices())
 from sqlalchemy import event
@@ -342,11 +342,13 @@ def test_profiles_filter_missing_accounts_and_preserve_leaderboard_awards(app):
 
 
 def test_pending_human_decisions_never_schedule_a_kick_even_during_account_outages(app, monkeypatch):
+    import threading
     from hearts_server import multiplayer_socket as mp
+
     client = signed(app)
     runner = multiplayer(app)
     scheduled = []
-    monkeypatch.setattr(mp.eventlet, "spawn_after", lambda *args: scheduled.append(args))
+    monkeypatch.setattr(threading, "Timer", lambda *args, **kwargs: scheduled.append((args, kwargs)))
     socket = app.extensions["socketio"].test_client(app, namespace="/multi", flask_test_client=client,
         query_string="game_id=saved-multi&player_token=private-seat")
     assert socket.is_connected("/multi")
@@ -357,13 +359,15 @@ def test_pending_human_decisions_never_schedule_a_kick_even_during_account_outag
 
 
 def test_sleeping_phone_restores_its_original_game_after_a_year_without_a_timeout(app, monkeypatch):
+    import threading
     from datetime import timedelta
     from hearts_server import multiplayer_socket as mp
     from hearts_server.time_utils import utcnow
+
     client = signed(app)
     runner = multiplayer(app)
     scheduled = []
-    monkeypatch.setattr(mp.eventlet, "spawn_after", lambda *args: scheduled.append(args))
+    monkeypatch.setattr(threading, "Timer", lambda *args, **kwargs: scheduled.append((args, kwargs)))
     socketio = app.extensions["socketio"]
     def connect():
         return socketio.test_client(app, namespace="/multi", flask_test_client=client,

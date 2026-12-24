@@ -8,12 +8,22 @@ from hearts_server.lobby import create_lobby, get_lobby, join_lobby, reset_store
 
 
 class DisconnectTimer:
-    def __init__(self, callback):
+    def __init__(self, delay, callback):
+        self.delay = delay
         self.callback = callback
         self.cancelled = False
+        self.started = False
+
+    def start(self):
+        self.started = True
+        return self
 
     def cancel(self):
         self.cancelled = True
+
+    def fire(self):
+        if not self.cancelled:
+            self.callback(self)
 
 
 @pytest.fixture
@@ -26,12 +36,12 @@ def lobby_sockets(monkeypatch, default_test_app):
     timers = []
     monkeypatch.setitem(app.config, "TESTING", True)
 
-    def spawn_after(seconds, callback):
-        timer = DisconnectTimer(callback)
+    def create_timer(seconds, callback):
+        timer = DisconnectTimer(seconds, callback)
         timers.append(timer)
         return timer
 
-    monkeypatch.setattr("eventlet.spawn_after", spawn_after)
+    monkeypatch.setattr(lobby_socket, "_create_timer", create_timer)
 
     def connect(lobby, token=None, *, use_auth=False, query=None):
         identity = {"lobby_code": lobby.code}
@@ -49,12 +59,14 @@ def lobby_sockets(monkeypatch, default_test_app):
     # Direct lobby helpers must use the same application as socket requests.
     with app.app_context():
         reset_store()
+        lobby_socket.cancel_all_lobby_timers()
         lobby_socket._sid_to_lobby.clear()
         yield connect, timers
 
         for client in clients:
             if client.is_connected("/lobby"):
                 client.disconnect(namespace="/lobby")
+        lobby_socket.cancel_all_lobby_timers()
         reset_store()
         lobby_socket._sid_to_lobby.clear()
 
@@ -73,9 +85,10 @@ def test_returning_host_is_confirmed_and_can_close(lobby_sockets, use_auth):
     lobby = create_lobby("Host")
     first = connect(lobby, lobby.host_token, use_auth=use_auth)
     first.disconnect(namespace="/lobby")
-    assert not timers
+    assert len(timers) == 1 and timers[0].delay == 120 and not timers[0].cancelled
 
     returning = connect(lobby, lobby.host_token, use_auth=use_auth)
+    assert timers[0].cancelled
     assert received(returning, "lobby_session") == [
         {"player_token": lobby.host_token, "seat_index": 0}
     ]
@@ -139,8 +152,9 @@ def test_disconnected_host_stays_in_lobby_for_an_unlimited_wait(lobby_sockets):
     host.disconnect(namespace="/lobby")
     lobby.last_activity -= 30 * 86400
     assert get_lobby(lobby.code) is lobby
-    assert lobby.seats[0] is not None and not timers
+    assert lobby.seats[0] is not None and not lobby._disconnect_timers
     returning = connect(lobby, lobby.host_token)
+    assert timers[0].cancelled
     returning.emit("leave", namespace="/lobby")
     assert lobby.host_token == guest_token
     guest.emit("close_lobby", namespace="/lobby")
@@ -188,7 +202,9 @@ def test_disconnection_does_not_remove_reconnected_host(lobby_sockets):
     host.disconnect(namespace="/lobby")
     returning = connect(lobby, lobby.host_token)
 
-    # Even if a cancelled task wakes up, it belongs to the previous connection.
+    # Even if a cancelled timer callback invokes concurrently, it belongs to the previous connection.
+    assert len(timers) == 1 and timers[0].cancelled
+    timers[0].callback(timers[0])
 
     assert lobby.seats[0] is not None
     assert lobby.host_token in lobby.player_tokens
@@ -214,8 +230,9 @@ def test_last_host_can_lock_their_phone_and_return_to_the_same_lobby(lobby_socke
     lobby = create_lobby("Host")
     host = connect(lobby, lobby.host_token)
     host.disconnect(namespace="/lobby")
-    assert not timers
+    assert len(timers) == 1 and not timers[0].cancelled
     returning = connect(lobby, lobby.host_token)
+    assert timers[0].cancelled
     assert received(returning, "lobby_session") == [
         dict(player_token=lobby.host_token, seat_index=0)
     ]
@@ -232,8 +249,9 @@ def test_offline_guest_becomes_host_until_their_own_explicit_departure(lobby_soc
     guest.disconnect(namespace="/lobby")
     host.emit("leave", namespace="/lobby")
     assert lobby.host_token == guest_token and lobby.status == "waiting"
-    assert not timers
+    assert not lobby._disconnect_timers
     guest = connect(lobby, guest_token)
+    assert timers[0].cancelled
     guest.emit("leave", namespace="/lobby")
     assert lobby.status == "finished"
     assert received(observer, "lobby_closed") == [{}]

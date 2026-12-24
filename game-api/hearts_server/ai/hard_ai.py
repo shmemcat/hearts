@@ -3,10 +3,11 @@ Hard AI: determinized Monte Carlo with fair play (no peeking at opponent hands).
 
 Uses Information Set Monte Carlo sampling with Common Random Numbers across
 candidate moves, equivalent-card pruning, fast mutable rollouts, cooperative
-eventlet yields, opponent moon defense, and cumulative match-score awareness.
+thread yields, opponent moon defense, and cumulative match-score awareness.
 """
 
 import random
+import time
 from collections import defaultdict
 from itertools import combinations
 from typing import Dict, List, Optional, Sequence, Set, Tuple
@@ -38,13 +39,8 @@ _YIELD_INTERVAL = 12
 
 
 def _cooperative_yield() -> None:
-    """Yield to the eventlet hub so long AI searches do not block other requests."""
-    try:
-        import eventlet
-
-        eventlet.sleep(0)
-    except Exception:
-        pass
+    """Yield the GIL so long AI searches do not starve concurrent worker threads."""
+    time.sleep(0)
 
 
 # ---------------------------------------------------------------------------
@@ -796,7 +792,7 @@ class HardPlayStrategy(PlayStrategy):
 
     Uses Common Random Numbers across equivalent-pruned legal plays, lightweight
     mutable rollouts with opponent moon defense, cumulative score evaluation,
-    and cooperative eventlet yields.
+    and cooperative thread yields.
     """
 
     def __init__(

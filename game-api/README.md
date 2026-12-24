@@ -20,7 +20,7 @@ Provision Cards accounts first. Using the migration role, explicitly run `python
 
 Drain legacy multiplayer snapshots lacking `account_links_version=1` before switching ownership. Their identity links cannot be reconstructed safely from names. Readiness rejects them without editing their contents.
 
-Then start `gunicorn -c gunicorn_conf.py hearts_server.wsgi:app` (one eventlet worker on port 5001). Startup performs no DDL. `/health` reports component/version/revision; `/ready` checks the Hearts schema and legacy drain requirement. Accounts downtime is reported as a retryable error, while already connected guests can continue. Signed-in timers pause during an accounts outage and receive a fresh recovery window.
+Then start `gunicorn -c gunicorn_conf.py hearts_server.wsgi:app` (one gthread worker on port 5001). Startup performs no DDL. `/health` reports component/version/revision; `/ready` checks the Hearts schema and legacy drain requirement. Accounts downtime is reported as a retryable error, while already connected guests can continue. Signed-in timers pause during an accounts outage and receive a fresh recovery window.
 
 Deletion scrubs saved and live seats, cancels the removed player's timers and credentials, updates remaining players, and resumes bot takeover after the cleanup commit. It also resolves a pending pass when the remaining humans have already submitted. First-match multiplayer statistics are initialized before scoring so a new account receives its result and achievements.
 

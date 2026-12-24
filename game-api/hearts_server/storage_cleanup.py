@@ -1,6 +1,7 @@
 """Retain small completion receipts while pruning retired game snapshots."""
 
 import json
+import threading
 import time
 from datetime import timezone
 
@@ -154,9 +155,11 @@ def cleanup_closed_games(now=None, *, limit=200, multiplayer_only=False):
     return {"games_compacted": count}
 
 
-def register_maintenance(app, socketio):
+def register_maintenance(app, socketio=None):
     from .game_accounts import game_lock
     from .schema import schema_ready
+
+    stop_event = threading.Event()
 
     def run(now=None):
         with app.app_context(), game_lock():
@@ -165,16 +168,27 @@ def register_maintenance(app, socketio):
             return cleanup_closed_games(now)
 
     app.extensions["cleanup_storage"] = run
+    app.extensions["storage_cleanup_stop"] = stop_event
 
     def worker():
-        while True:
+        while not stop_event.is_set():
             try:
                 run()
             except Exception:
                 with app.app_context():
                     db.session.rollback()
                 app.logger.exception("Hearts storage cleanup failed")
-            socketio.sleep(CLEANUP_INTERVAL_SECONDS)
+            finally:
+                with app.app_context():
+                    db.session.remove()
+            if stop_event.wait(CLEANUP_INTERVAL_SECONDS):
+                break
 
     if app.config.get("START_STORAGE_CLEANUP", not app.testing):
-        socketio.start_background_task(worker)
+        thread = threading.Thread(
+            target=worker,
+            name="hearts-storage-cleanup",
+            daemon=True,
+        )
+        app.extensions["storage_cleanup_thread"] = thread
+        thread.start()

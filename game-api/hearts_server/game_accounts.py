@@ -8,9 +8,8 @@ from contextlib import nullcontext
 from functools import wraps
 import json
 import secrets
+import threading
 import uuid
-from eventlet.semaphore import Semaphore
-from greenlet import getcurrent
 from flask import Blueprint, current_app, g, jsonify, request
 from flask_socketio import emit
 from sqlalchemy import (
@@ -47,25 +46,33 @@ for game in ("hearts",):
 
 
 class GameGate:
-    """Greenlet-aware reentrant gate; never held during identity validation."""
+    """Thread-aware reentrant gate; never held during identity validation."""
 
     def __init__(self):
-        self.lock, self.owner, self.depth = (Semaphore(), None, 0)
+        self.lock, self._owner, self.depth = (threading.RLock(), None, 0)
+
+    @property
+    def owner(self):
+        ident = threading.get_ident()
+        return ident if self._owner == ident else None
+
+    def _is_owned(self) -> bool:
+        return self._owner == threading.get_ident()
+
+    def outside_gate(self) -> bool:
+        return self._owner != threading.get_ident()
 
     def __enter__(self):
-        actor = getcurrent()
-        if self.owner is actor:
-            self.depth += 1
-        else:
-            self.lock.acquire()
-            self.owner, self.depth = (actor, 1)
+        self.lock.acquire()
+        self._owner = threading.get_ident()
+        self.depth += 1
         return self
 
     def __exit__(self, *args):
         self.depth -= 1
         if not self.depth:
-            self.owner = None
-            self.lock.release()
+            self._owner = None
+        self.lock.release()
 
 
 def game_lock():
@@ -221,6 +228,7 @@ def _cleanup_hearts(user_id):
             if seat and seat.user_id == user_id:
                 token, sid = (seat.player_token, seat.sid)
                 lobby.cancel_disconnect_timer(value, token)
+                lobby_socket.cancel_lobby_departure(value.code, token)
                 value.player_tokens.pop(token, None)
                 value.seats[index] = None
                 if sid:
@@ -229,6 +237,8 @@ def _cleanup_hearts(user_id):
                 if value.host_token == token:
                     if lobby.migrate_host(value.code) is None:
                         value.host_token = uuid.uuid4().hex
+                if value.status == "finished":
+                    lobby_socket.cancel_lobby_timers(value.code)
                 request.environ.setdefault("hearts.cleaned_lobbies", set()).add(
                     value.code
                 )
@@ -245,25 +255,29 @@ def resume_cleaned_games(app, game_ids):
     from hearts_server import multiplayer_socket as mp
     from hearts_server.multiplayer_game_ops import advance_if_bot_turn
 
-    with app.app_context(), game_lock():
-        socketio = app.extensions["socketio"]
-        for game_id in game_ids:
-            runner = mp._runners.get(game_id)
-            if runner is None:
-                continue
-            if runner.terminated:
-                mp._on_game_complete(game_id, runner, socketio)
-                continue
-            mp._emit_state_to_all(game_id, runner, socketio)
-            if runner.state.game_over:
-                socketio.emit(
-                    "game_terminated", {}, room=mp._room(game_id), namespace="/multi"
-                )
-                mp._cancel_all_idle_timers(game_id)
-                mp._delete_game(game_id)
-                mp._game_auth.pop(game_id, None)
-            else:
-                advance_if_bot_turn(game_id, runner, mp._build_ops(socketio, app))
+    with app.app_context():
+        try:
+            with game_lock():
+                socketio = app.extensions["socketio"]
+                for game_id in game_ids:
+                    runner = mp._runners.get(game_id)
+                    if runner is None:
+                        continue
+                    if runner.terminated:
+                        mp._on_game_complete(game_id, runner, socketio)
+                        continue
+                    mp._emit_state_to_all(game_id, runner, socketio)
+                    if runner.state.game_over:
+                        socketio.emit(
+                            "game_terminated", {}, room=mp._room(game_id), namespace="/multi"
+                        )
+                        mp._cancel_all_idle_timers(game_id)
+                        mp._delete_game(game_id)
+                        mp._game_auth.pop(game_id, None)
+                    else:
+                        advance_if_bot_turn(game_id, runner, mp._build_ops(socketio, app))
+        finally:
+            db.session.remove()
 
 
 def register_private_game_api(app):

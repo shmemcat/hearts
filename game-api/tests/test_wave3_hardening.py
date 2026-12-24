@@ -80,7 +80,7 @@ def test_rate_limits_bound_and_enforced(monkeypatch):
 
 
 def test_valid_origin_accepts_all_local_suite_ports(app):
-    for port in (3000, 3001, 3002, 3003, 3004):
+    for port in range(3000, 3020):
         for host in ("localhost", "127.0.0.1"):
             with app.test_request_context(
                 "/games/start",
@@ -89,13 +89,39 @@ def test_valid_origin_accepts_all_local_suite_ports(app):
             ):
                 assert accounts().valid_origin() is True
 
-    for bad in ("http://localhost:3005", "https://evil.example", "null"):
+    for bad in (
+        "http://localhost:2999",
+        "http://localhost:3020",
+        "http://127.0.0.1:3020",
+        "https://evil.example",
+        "null",
+    ):
         with app.test_request_context(
             "/games/start",
             method="POST",
             headers={"Origin": bad},
         ):
             assert accounts().valid_origin() is False
+
+    # Production HTTPS origins must never open localhost dev ports.
+    original_url = app.config["CARDS_PUBLIC_URL"]
+    try:
+        app.config["CARDS_PUBLIC_URL"] = "https://cards.example"
+        with app.test_request_context(
+            "/games/start",
+            method="POST",
+            headers={"Origin": "https://cards.example"},
+        ):
+            assert accounts().valid_origin() is True
+        for local in ("http://localhost:3000", "http://localhost:3006"):
+            with app.test_request_context(
+                "/games/start",
+                method="POST",
+                headers={"Origin": local},
+            ):
+                assert accounts().valid_origin() is False
+    finally:
+        app.config["CARDS_PUBLIC_URL"] = original_url
 
 
 def test_guest_post_origin_validation(app, client):

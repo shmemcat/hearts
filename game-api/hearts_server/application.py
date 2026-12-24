@@ -123,7 +123,7 @@ def create_app(config=None, *, accounts=None):
     socketio = SocketIO(
         app,
         cors_allowed_origins=origins,
-        async_mode="eventlet",
+        async_mode="threading",
         max_http_buffer_size=32 * 1024,
     )
     install_socket_dispatch(socketio)

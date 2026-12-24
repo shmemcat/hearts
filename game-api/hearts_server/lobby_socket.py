@@ -7,13 +7,16 @@ reconnect, and explicit departures with host migration.
 
 from hearts_server.runtime import runtime_state
 
-from typing import Dict, Optional, Tuple
+import threading
+from typing import Callable, Dict, Optional, Tuple
 
 from flask import request
 from flask_socketio import emit, join_room, leave_room
 from socketio.exceptions import ConnectionRefusedError
 
 from hearts_server.ai.factory import VALID_DIFFICULTIES
+from hearts_server.extensions import db
+from hearts_server.game_accounts import game_lock
 from hearts_server.lobby import (
     Lobby,
     get_lobby,
@@ -99,53 +102,149 @@ def _lobby_connections(lobby: Lobby):
     return connections
 
 
-def schedule_lobby_disconnect(lobby: Lobby, player_token: Optional[str], socketio, app) -> None:
+class CancelableTimer:
+    """Thread-safe cancelable wrapper around threading.Timer."""
+
+    def __init__(
+        self,
+        delay: float,
+        callback: Callable[["CancelableTimer"], None],
+        *,
+        daemon: bool = True,
+    ) -> None:
+        self.delay = delay
+        self.callback = callback
+        self.cancelled = False
+        self._timer = threading.Timer(delay, self._run)
+        self._timer.daemon = daemon
+
+    def start(self) -> "CancelableTimer":
+        self._timer.start()
+        return self
+
+    def cancel(self) -> None:
+        self.cancelled = True
+        self._timer.cancel()
+
+    def _run(self) -> None:
+        if self.cancelled:
+            return
+        self.callback(self)
+
+
+def _create_timer(
+    delay: float, callback: Callable[[CancelableTimer], None]
+) -> CancelableTimer:
+    return CancelableTimer(delay, callback)
+
+
+def cancel_lobby_departure(code: str, player_token: Optional[str]) -> None:
+    timer = _lobby_departures.pop((code, player_token), None)
+    if timer is not None:
+        timer.cancel()
+
+
+def cancel_lobby_timers(code: str) -> None:
+    _empty_lobbies.pop(code, None)
+    for membership in [key for key in _lobby_departures if key[0] == code]:
+        timer = _lobby_departures.pop(membership, None)
+        if timer is not None:
+            timer.cancel()
+
+
+def cancel_all_lobby_timers() -> None:
+    _empty_lobbies.clear()
+    for membership in list(_lobby_departures):
+        timer = _lobby_departures.pop(membership, None)
+        if timer is not None:
+            timer.cancel()
+
+
+def schedule_lobby_disconnect(
+    lobby: Lobby, player_token: Optional[str], socketio, app
+) -> None:
     """Release an absent member, or the whole empty lobby, after two minutes."""
     membership = (lobby.code, player_token)
-    if lobby.status != "waiting" or (player_token and player_token not in lobby.player_tokens):
+    if lobby.status != "waiting" or (
+        player_token and player_token not in lobby.player_tokens
+    ):
         return
     connections = _lobby_connections(lobby)
     if membership in connections:
         return
-    marker = object()
-    _lobby_departures[membership] = marker
-    if not connections:
-        _empty_lobbies[lobby.code] = marker
+    cancel_lobby_departure(lobby.code, player_token)
 
-    def close_empty():
-        socketio.sleep(LOBBY_RECONNECT_SECONDS)
+    def close_empty(timer: CancelableTimer) -> None:
         with app.app_context():
-            if _lobby_departures.get(membership) is not marker:
-                return
-            _lobby_departures.pop(membership, None)
-            last_departure = _empty_lobbies.get(lobby.code) is marker
-            if last_departure:
-                _empty_lobbies.pop(lobby.code, None)
-            current = get_lobby(lobby.code)
-            if not current or current.status != "waiting":
-                return
-            connections = _lobby_connections(current)
-            if membership in connections:
-                return
-            empty = last_departure and not connections
-            if empty or (player_token in current.player_tokens and len(current.player_tokens) == 1):
-                close_lobby(lobby.code, current.host_token)
-                socketio.emit("lobby_closed", {}, room=f"lobby:{lobby.code}", namespace="/lobby")
-            elif player_token:
-                if leave_lobby(lobby.code, player_token) is not None:
-                    if current.status == "finished":
-                        socketio.emit("lobby_closed", {}, room=f"lobby:{lobby.code}", namespace="/lobby")
-                    else:
-                        socketio.emit("lobby_update", current.to_dict(), room=f"lobby:{lobby.code}", namespace="/lobby")
-                        if current.previous_game_id:
-                            host_seat = current.player_tokens.get(current.host_token)
-                            socketio.emit(
-                                "host_changed",
-                                {"host_seat": host_seat},
-                                room=f"game:{current.previous_game_id}",
-                                namespace="/multi",
-                            )
-    socketio.start_background_task(close_empty)
+            try:
+                with game_lock():
+                    if (
+                        timer.cancelled
+                        or _lobby_departures.get(membership) is not timer
+                    ):
+                        return
+                    _lobby_departures.pop(membership, None)
+                    last_departure = _empty_lobbies.get(lobby.code) is timer
+                    if last_departure:
+                        _empty_lobbies.pop(lobby.code, None)
+                    current = get_lobby(lobby.code)
+                    if not current or current.status != "waiting":
+                        return
+                    current_connections = _lobby_connections(current)
+                    if membership in current_connections:
+                        return
+                    empty = last_departure and not current_connections
+                    if empty or (
+                        player_token in current.player_tokens
+                        and len(current.player_tokens) == 1
+                    ):
+                        close_lobby(lobby.code, current.host_token)
+                        cancel_lobby_timers(lobby.code)
+                        socketio.emit(
+                            "lobby_closed",
+                            {},
+                            room=f"lobby:{lobby.code}",
+                            namespace="/lobby",
+                        )
+                    elif player_token:
+                        if leave_lobby(lobby.code, player_token) is not None:
+                            if current.status == "finished":
+                                cancel_lobby_timers(lobby.code)
+                                socketio.emit(
+                                    "lobby_closed",
+                                    {},
+                                    room=f"lobby:{lobby.code}",
+                                    namespace="/lobby",
+                                )
+                            else:
+                                socketio.emit(
+                                    "lobby_update",
+                                    current.to_dict(),
+                                    room=f"lobby:{lobby.code}",
+                                    namespace="/lobby",
+                                )
+                                if current.previous_game_id:
+                                    host_seat = current.player_tokens.get(
+                                        current.host_token
+                                    )
+                                    socketio.emit(
+                                        "host_changed",
+                                        {"host_seat": host_seat},
+                                        room=f"game:{current.previous_game_id}",
+                                        namespace="/multi",
+                                    )
+            except Exception:
+                app.logger.exception(
+                    "Lobby disconnect timer failed for %s", lobby.code
+                )
+            finally:
+                db.session.remove()
+
+    timer = _create_timer(LOBBY_RECONNECT_SECONDS, close_empty)
+    _lobby_departures[membership] = timer
+    if not connections:
+        _empty_lobbies[lobby.code] = timer
+    timer.start()
 
 
 def register_lobby_socket(socketio, app):
@@ -190,7 +289,7 @@ def register_lobby_socket(socketio, app):
                 join_room(f"lobby:{code}")
                 _sid_to_lobby[request.sid] = (code, player_token)
                 _empty_lobbies.pop(code, None)
-                _lobby_departures.pop((code, player_token), None)
+                cancel_lobby_departure(code, player_token)
                 seat.sid = request.sid
                 cancel_disconnect_timer(lobby, player_token)
                 lobby.touch()
@@ -218,6 +317,7 @@ def register_lobby_socket(socketio, app):
         join_room(f"lobby:{code}")
         _sid_to_lobby[request.sid] = (code, None)
         _empty_lobbies.pop(code, None)
+        cancel_lobby_departure(code, None)
         emit(
             "lobby_session",
             {"seat_index": None, "player_token": None},
@@ -340,9 +440,11 @@ def register_lobby_socket(socketio, app):
         freed = leave_lobby(code, player_token)
         if freed is None:
             return
+        cancel_lobby_departure(code, player_token)
 
         lobby = get_lobby(code)
         if lobby is None or lobby.status == "finished":
+            cancel_lobby_timers(code)
             socketio.emit("lobby_closed", {}, room=f"lobby:{code}", namespace="/lobby")
         else:
             _broadcast_lobby_update(lobby)
@@ -375,6 +477,7 @@ def register_lobby_socket(socketio, app):
             )
             return
 
+        cancel_lobby_timers(code)
         socketio.emit("lobby_closed", {}, room=f"lobby:{code}", namespace="/lobby")
 
     @socketio.on("start_game", namespace="/lobby")
@@ -470,6 +573,7 @@ def register_lobby_socket(socketio, app):
                     }
                 )
 
+        cancel_lobby_timers(code)
         create_multiplayer_game(game_id, code, difficulty, seats_data, socketio)
 
         for sid, (sid_code, sid_token) in list(_sid_to_lobby.items()):

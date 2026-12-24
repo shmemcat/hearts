@@ -1,4 +1,5 @@
 import os
+import threading
 from uuid import uuid4
 
 import pytest
@@ -48,7 +49,7 @@ class AccountPeer(RemoteAccounts):
         from flask import current_app
 
         assert (
-            current_app.extensions["game_account_gate"].owner is None
+            current_app.extensions["game_account_gate"].owner != threading.get_ident()
         ), "Identity RPC under a game lock"
         if self.unavailable:
             raise AccountsUnavailable("test outage")
@@ -109,7 +110,13 @@ def default_test_app():
     try:
         yield app
     finally:
+        stop_event = app.extensions.get("storage_cleanup_stop")
+        if stop_event is not None:
+            stop_event.set()
         with app.app_context():
+            from hearts_server import lobby_socket
+
+            lobby_socket.cancel_all_lobby_timers()
             db.session.remove()
             db.engine.dispose()
         hearts_server._default_app = previous

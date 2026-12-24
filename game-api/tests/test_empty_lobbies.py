@@ -55,8 +55,9 @@ def test_bots_do_not_keep_a_waiting_lobby_open(lobby_sockets, departure):
     else:
         host.disconnect(namespace="/lobby")
         assert lobby.status == "waiting"
-        assert not timers
+        assert len(timers) == 1 and not timers[0].cancelled
         host = connect(lobby, lobby.host_token)
+        assert timers[0].cancelled
         host.emit("leave", namespace="/lobby")
     assert lobby.status == "finished"
     assert received(observer, "lobby_closed") == [{}]
@@ -160,37 +161,33 @@ def test_results_to_lobby_reconnect_and_stale_timer_are_safe(app, game, lobby_so
     assert GameResult.query.one().won
 
 
-def test_connected_results_tabs_and_temporary_lobby_tabs_do_not_start_removal(app, game, lobby_sockets, monkeypatch):
-    socketio = app.extensions["socketio"]
-    pending = []
-    monkeypatch.setattr(socketio, "start_background_task", lambda fn: pending.append(fn))
+def test_connected_results_tabs_and_temporary_lobby_tabs_do_not_start_removal(app, game, lobby_sockets):
+    connect, timers = lobby_sockets
     finish(app, game)
     lobby, _, _, sockets, tokens = game
     assert all(socket.is_connected("/multi") for socket in sockets)
-    assert pending == []
-    connect, _ = lobby_sockets
+    assert timers == []
     temporary = connect(lobby, tokens[1])
     temporary.disconnect(namespace="/lobby")
-    assert pending == [] and set(lobby.player_tokens) == set(tokens)
+    assert timers == [] and set(lobby.player_tokens) == set(tokens)
     assert get_lobby(lobby.code) is lobby
 
 
 @pytest.mark.parametrize("reconnect", [False, True])
-def test_results_departures_only_expire_absent_members_and_keep_completed_results(app, game, lobby_sockets, monkeypatch, reconnect):
-    socketio = app.extensions["socketio"]
-    pending, delays = [], []
-    monkeypatch.setattr(socketio, "start_background_task", lambda fn: pending.append(fn))
-    monkeypatch.setattr(socketio, "sleep", delays.append)
+def test_results_departures_only_expire_absent_members_and_keep_completed_results(app, game, lobby_sockets, reconnect):
+    connect, timers = lobby_sockets
     finish(app, game)
     lobby, _, _, sockets, tokens = game
-    assert pending == []
+    assert timers == []
     sockets[0].disconnect(namespace="/multi")
-    assert len(pending) == 1
+    assert len(timers) == 1
+    first_timer = timers[0]
     if reconnect:
-        connect, _ = lobby_sockets
         returning = connect(lobby, tokens[0])
         assert returning.is_connected("/lobby")
-    pending.pop(0)()
+        assert first_timer.cancelled
+    # Exercise callback directly to verify TOCTOU guard even if already cancelled.
+    first_timer.callback(first_timer)
     assert get_lobby(lobby.code) is lobby and sockets[1].is_connected("/multi")
     assert tokens[1] in lobby.player_tokens
     if reconnect:
@@ -199,9 +196,10 @@ def test_results_departures_only_expire_absent_members_and_keep_completed_result
         assert tokens[0] not in lobby.player_tokens and lobby.host_token == tokens[1]
         sockets[1].disconnect(namespace="/multi")
         assert get_lobby(lobby.code) is lobby
-        pending.pop(0)()
+        assert len(timers) == 2
+        timers[1].fire()
         assert get_lobby(lobby.code) is None
-    assert delays == ([120] if reconnect else [120,120])
+    assert [t.delay for t in timers] == ([120] if reconnect else [120, 120])
     assert GameResult.query.count() == 1 and GameResult.query.one().won
 
 
@@ -211,7 +209,8 @@ def test_lobby_created_without_connecting_preserves_its_host(app, lobby_sockets)
     assert response.status_code == 201
     lobby = get_lobby(response.json["code"])
     assert lobby.status == "waiting"
-    assert not timers
+    assert not lobby._disconnect_timers
+    assert len(timers) == 1 and timers[0].delay == 120 and not timers[0].cancelled
     lobby.last_activity -= 30 * 86400
     assert get_lobby(lobby.code) is lobby
     assert lobby.status == "waiting"
