@@ -3,11 +3,22 @@
    <head>
       <meta charset="UTF-8" />
       <meta name="viewport" content="width=device-width, initial-scale=1" />
+      <meta name="theme-color" content="#fee6e6" />
+      <meta name="mobile-web-app-capable" content="yes" />
+      <meta name="apple-mobile-web-app-capable" content="yes" />
+      <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+      <meta name="apple-mobile-web-app-title" content="Hearts" />
       <meta
          name="description"
          content="Play the classic card game 🩷 Avoid the Queen of Spades, or shoot the moon 🌙"
       />
-      <link rel="icon" type="image/svg+xml" href="/images/favicon.svg" />
+      <link rel="icon" type="image/svg+xml" href="%BASE_URL%images/favicon.svg" />
+      <link
+         rel="apple-touch-icon"
+         sizes="180x180"
+         href="%BASE_URL%icons/apple-touch-icon.png"
+      />
+      <link rel="manifest" href="%BASE_URL%manifest.webmanifest" />
       <title>Hearts</title>
 
       <!-- Open Graph -->
@@ -56,6 +67,8 @@
                      window.matchMedia("(prefers-color-scheme: dark)").matches)
                ) {
                   document.documentElement.setAttribute("data-theme", "dark");
+                  var meta = document.querySelector('meta[name="theme-color"]');
+                  if (meta) meta.setAttribute("content", "#181a20");
                }
             } catch (e) {}
          })();
