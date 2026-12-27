@@ -159,16 +159,22 @@ class RemoteAccounts:
                 "Account validation could not complete"
             ) from error
 
+    def _has_session_cookie(self):
+        configured = current_app.config.get("CARDS_COOKIE_NAME")
+        if configured:
+            return bool(request.cookies.get(configured))
+        if current_app.config["CARDS_COOKIE_SECURE"]:
+            return bool(
+                request.cookies.get("__Secure-cards_session")
+                or request.cookies.get("__Host-cards_session")
+            )
+        return bool(request.cookies.get("cards_session"))
+
     def _state(self):
         cache = request.environ.setdefault("cards.remote_accounts", {})
         if "session" not in cache:
             # Anonymous guests must remain playable during an accounts outage.
-            name = current_app.config.get("CARDS_COOKIE_NAME") or (
-                "__Host-cards_session"
-                if current_app.config["CARDS_COOKIE_SECURE"]
-                else "cards_session"
-            )
-            if not request.cookies.get(name):
+            if not self._has_session_cookie():
                 cache["session"] = dict(
                     version=1,
                     user=None,

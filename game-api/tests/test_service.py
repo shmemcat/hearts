@@ -457,3 +457,45 @@ def test_account_protocol_is_bounded_and_does_not_follow_redirects(
     provider = RemoteAccounts("http://accounts.invalid", "hearts-game", "r" * 40)
     with app.test_request_context(), pytest.raises(AccountsUnavailable):
         provider.legacy_user("browser-legacy-token")
+
+
+def test_remote_accounts_accepts_secure_and_host_session_cookies(monkeypatch):
+    from flask import Flask
+
+    calls = []
+    provider = RemoteAccounts("http://accounts.invalid", "hearts-game", "r" * 40)
+
+    def fake_call(path, data, browser=False):
+        calls.append(path)
+        return {
+            "version": 1,
+            "user": {
+                "id": 7,
+                "username": "Alice",
+                "profile_icon": "crown",
+                "email_verified": True,
+            },
+            "session": {"csrf_token": "tok"},
+            "valid_origin": True,
+            "valid_csrf": True,
+        }
+
+    monkeypatch.setattr(provider, "_call", fake_call)
+
+    probe = Flask(__name__)
+    probe.config["CARDS_COOKIE_SECURE"] = True
+
+    with probe.test_request_context(headers={"Cookie": "__Secure-cards_session=s1"}):
+        assert provider.cookie_user().username == "Alice"
+    with probe.test_request_context(headers={"Cookie": "__Host-cards_session=s2"}):
+        assert provider.cookie_user().username == "Alice"
+    with probe.test_request_context(headers={"Cookie": "cards_session=s3"}):
+        assert provider.cookie_user() is None
+    assert len(calls) == 2
+
+    probe.config["CARDS_COOKIE_NAME"] = "cards_session_3000"
+    with probe.test_request_context(headers={"Cookie": "__Secure-cards_session=s1"}):
+        assert provider.cookie_user() is None
+    with probe.test_request_context(headers={"Cookie": "cards_session_3000=s4"}):
+        assert provider.cookie_user().username == "Alice"
+    assert len(calls) == 3
