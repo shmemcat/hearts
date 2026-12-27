@@ -1,7 +1,29 @@
-// Keep this lock name shared by Hearts, Euchre, and Golf, which share an origin.
+// Keep this lock name shared by Hearts, Euchre, Golf, Hand & Foot, and Blackjack, which share an origin.
 const MUSIC_LOCK = "cards.background-music.v1";
 
-/** Hold exclusive playback until disabled, unmounted, or the page is left. */
+function isMobileDevice(): boolean {
+   if (typeof window === "undefined" || typeof navigator === "undefined") {
+      return false;
+   }
+   const nav = navigator as Navigator & {
+      userAgentData?: { mobile?: boolean };
+   };
+   if (nav.userAgentData?.mobile === true) return true;
+   if (
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: coarse)").matches &&
+      window.matchMedia("(hover: none)").matches
+   ) {
+      return true;
+   }
+   try {
+      return /Android|iPhone|iPad|iPod/i.test(nav.userAgent ?? "");
+   } catch {
+      return false;
+   }
+}
+
+/** Hold exclusive playback until disabled, unmounted, or left (pausing when hidden on mobile). */
 export function requestMusicPlayback(setOwner: (owner: boolean) => void) {
    let disposed = false;
    let pageActive = true;
@@ -9,6 +31,10 @@ export function requestMusicPlayback(setOwner: (owner: boolean) => void) {
    let release: (() => void) | undefined;
    let focusedOnly = !navigator.locks?.request;
    let owner = false;
+   const pauseWhenHidden = isMobileDevice();
+
+   const canPlay = () =>
+      !disposed && pageActive && (!pauseWhenHidden || !document.hidden);
 
    const updateOwner = (next: boolean) => {
       if (owner === next) return;
@@ -24,7 +50,7 @@ export function requestMusicPlayback(setOwner: (owner: boolean) => void) {
       }
    };
    const start = () => {
-      if (disposed || !pageActive || controller) return;
+      if (!canPlay() || controller) return;
       if (focusedOnly) {
          updateFocus();
          return;
@@ -33,7 +59,10 @@ export function requestMusicPlayback(setOwner: (owner: boolean) => void) {
       controller = request;
       void navigator.locks
          .request(MUSIC_LOCK, { signal: request.signal }, async () => {
-            if (disposed || !pageActive || request.signal.aborted) return;
+            if (!canPlay() || request.signal.aborted) {
+               if (controller === request) controller = undefined;
+               return;
+            }
             await new Promise<void>((resolve) => {
                release = resolve;
                updateOwner(true);
@@ -54,6 +83,15 @@ export function requestMusicPlayback(setOwner: (owner: boolean) => void) {
       release?.();
       release = undefined;
    };
+   const handleVisibilityChange = () => {
+      if (focusedOnly) {
+         updateFocus();
+         return;
+      }
+      if (!pauseWhenHidden) return;
+      if (document.hidden) stop();
+      else start();
+   };
    const hide = () => {
       pageActive = false;
       stop();
@@ -70,7 +108,7 @@ export function requestMusicPlayback(setOwner: (owner: boolean) => void) {
    window.addEventListener("pageshow", show);
    window.addEventListener("focus", updateFocus);
    window.addEventListener("blur", blur);
-   document.addEventListener("visibilitychange", updateFocus);
+   document.addEventListener("visibilitychange", handleVisibilityChange);
    start();
 
    return () => {
@@ -80,6 +118,6 @@ export function requestMusicPlayback(setOwner: (owner: boolean) => void) {
       window.removeEventListener("pageshow", show);
       window.removeEventListener("focus", updateFocus);
       window.removeEventListener("blur", blur);
-      document.removeEventListener("visibilitychange", updateFocus);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
    };
 }
