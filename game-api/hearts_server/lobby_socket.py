@@ -16,7 +16,7 @@ from socketio.exceptions import ConnectionRefusedError
 
 from hearts_server.ai.factory import VALID_DIFFICULTIES
 from hearts_server.extensions import db
-from hearts_server.game_accounts import game_lock
+from hearts_server.game_accounts import game_lock, get_socket_auth_token
 from hearts_server.lobby import (
     Lobby,
     get_lobby,
@@ -37,6 +37,14 @@ def _current_socket_user(credentials=None):
             credentials.get("auth_token") if isinstance(credentials, dict) else None
         ) or request.args.get("auth_token")
         token = raw.strip() if isinstance(raw, str) else ""
+        if not token:
+            token = (
+                get_socket_auth_token(
+                    getattr(request, "namespace", "/lobby"),
+                    getattr(request, "sid", None),
+                )
+                or ""
+            )
         if token:
             user = get_user_from_token(token)
     return user

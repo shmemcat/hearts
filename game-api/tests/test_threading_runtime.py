@@ -417,6 +417,7 @@ def test_lobby_connect_with_auth_dict_token_primes_outside_game_gate(app, monkey
 
     peer = app.extensions["accounts"]
     gate = app.extensions["game_account_gate"]
+    auth_tokens = app.extensions["game_socket_auth_tokens"]
     rpc_log = []
     real_call = peer._call
 
@@ -441,9 +442,154 @@ def test_lobby_connect_with_auth_dict_token_primes_outside_game_gate(app, monkey
         assert sock.is_connected("/lobby")
         assert rpc_log == [("legacy", False)]
         assert all(not inside_gate for _, inside_gate in rpc_log)
+        assert list(auth_tokens.values()) == ["legacy-42"]
+
+        rpc_log.clear()
+        sock.get_received("/lobby")
+        ack = sock.emit(
+            "start_game", {"difficulty": "easy"}, namespace="/lobby", callback=True
+        )
+        events = sock.get_received("/lobby")
+        assert not (isinstance(ack, dict) and ack.get("ok") is False)
+        assert not any(ev["name"] == "error" for ev in events)
+        assert any(ev["name"] == "game_started" for ev in events)
+        assert lob.status == "playing"
+        assert rpc_log == [("legacy", False)]
+        assert all(not inside_gate for _, inside_gate in rpc_log)
+
+        sock.disconnect(namespace="/lobby")
+        sock = None
+        assert auth_tokens == {}
     finally:
         if sock is not None and sock.is_connected("/lobby"):
             sock.disconnect(namespace="/lobby")
+        lobby_socket.cancel_all_lobby_timers()
+        lobby.reset_store()
+
+
+def test_lobby_auth_dict_token_join_revocation_failed_connect_and_delete_cleanup(
+    app, monkeypatch
+):
+    from uuid import uuid4
+    from socketio.exceptions import ConnectionRefusedError as SocketConnectionRefused
+    from tests.conftest import add_profile
+
+    lobby.reset_store()
+    lobby_socket.cancel_all_lobby_timers()
+    lobby_socket._sid_to_lobby.clear()
+
+    add_profile(app, 42, "Alice", icon="cat")
+    add_profile(app, 43, "Bob", icon="dog")
+    add_profile(app, 44, "Carol", icon="star")
+    lob = lobby.create_lobby("Alice", num_ai=0)
+    lob.seats[0].user_id = 42
+
+    peer = app.extensions["accounts"]
+    gate = app.extensions["game_account_gate"]
+    auth_tokens = app.extensions["game_socket_auth_tokens"]
+    identities = app.extensions["game_socket_identities"]
+    rpc_log = []
+    real_call = peer._call
+
+    def tracking_call(path, data, browser=False):
+        rpc_log.append((path, gate.owner == threading.get_ident()))
+        return real_call(path, data, browser=browser)
+
+    monkeypatch.setattr(peer, "_call", tracking_call)
+
+    socketio = app.extensions["socketio"]
+    bob_sock = carol_sock = None
+    try:
+        # Rejected connects (exception and False return) must not retain auth tokens.
+        try:
+            bad_missing = socketio.test_client(
+                app,
+                namespace="/lobby",
+                auth={"lobby_code": "NOPE99", "auth_token": "legacy-43"},
+            )
+            assert not bad_missing.is_connected("/lobby")
+        except SocketConnectionRefused:
+            pass
+        assert auth_tokens == {}
+
+        bad_seat = socketio.test_client(
+            app,
+            namespace="/lobby",
+            auth={
+                "lobby_code": lob.code,
+                "player_token": lob.host_token,
+                "auth_token": "legacy-43",
+            },
+        )
+        assert not bad_seat.is_connected("/lobby")
+        assert auth_tokens == {}
+
+        # Unseated connect with padded auth_token persists stripped token and supports join.
+        rpc_log.clear()
+        bob_sock = socketio.test_client(
+            app,
+            namespace="/lobby",
+            auth={"lobby_code": lob.code, "auth_token": "  legacy-43  "},
+        )
+        assert bob_sock.is_connected("/lobby")
+        assert list(auth_tokens.values()) == ["legacy-43"]
+        assert rpc_log == [("legacy", False)]
+
+        rpc_log.clear()
+        bob_sock.get_received("/lobby")
+        bob_sock.emit("join", {"name": "Bob", "icon": "dog"}, namespace="/lobby")
+        join_events = bob_sock.get_received("/lobby")
+        assert not any(ev["name"] == "error" for ev in join_events)
+        assert any(ev["name"] == "join_ack" for ev in join_events)
+        assert lob.seats[1] is not None
+        assert lob.seats[1].user_id == 43
+        assert lob.seats[1].guest_key is None
+        assert rpc_log == [("legacy", False)]
+
+        # Revoking the token makes subsequent events fail closed cleanly.
+        peer.tokens.pop("legacy-43")
+        rpc_log.clear()
+        bob_sock.get_received("/lobby")
+        revoked_ack = bob_sock.emit("leave", namespace="/lobby", callback=True)
+        revoked_events = bob_sock.get_received("/lobby")
+        assert revoked_ack["ok"] is False
+        assert "Your account changed" in revoked_ack["error"]
+        assert any(
+            ev["name"] == "error"
+            and "Your account changed" in ev["args"][0]["message"]
+            for ev in revoked_events
+        )
+        assert lob.seats[1] is not None and lob.seats[1].user_id == 43
+        assert rpc_log == [("legacy", False)]
+
+        # Connect an unseated user 44 with auth_token, then delete both user 43 and user 44.
+        carol_sock = socketio.test_client(
+            app,
+            namespace="/lobby",
+            auth={"lobby_code": lob.code, "auth_token": "legacy-44"},
+        )
+        assert carol_sock.is_connected("/lobby")
+        assert set(auth_tokens.values()) == {"legacy-43", "legacy-44"}
+
+        http_client = app.test_client()
+        for uid in (43, 44):
+            resp = http_client.post(
+                "/_internal/games/v1/hearts/delete-user",
+                json={"user_id": uid, "request_id": uuid4().hex},
+                headers={
+                    "X-Cards-Service": "accounts",
+                    "Authorization": f"Bearer {CALLBACK_KEY}",
+                },
+            )
+            assert resp.status_code == 200
+
+        assert auth_tokens == {}
+        assert 43 not in identities.values()
+        assert 44 not in identities.values()
+    finally:
+        for sock in (bob_sock, carol_sock):
+            if sock is not None and sock.is_connected("/lobby"):
+                sock.disconnect(namespace="/lobby")
         lobby_socket.cancel_all_lobby_timers()
         lobby.reset_store()
 
@@ -556,3 +702,117 @@ def test_concurrent_socket_events_on_same_sid_isolate_primed_cache(monkeypatch):
         with concurrent_app.app_context():
             db.session.remove()
             db.engine.dispose()
+
+
+def test_engineio_connection_cap_and_default_namespace_rejection(app):
+    import json
+
+    lobby.reset_store()
+    lobby_socket.cancel_all_lobby_timers()
+    lobby_socket._sid_to_lobby.clear()
+
+    app.config["MAX_SOCKET_CONNECTIONS"] = 1
+    socketio = app.extensions["socketio"]
+    eio = socketio.server.eio
+    active_sids = app.extensions["active_socket_sids"]
+    active_sids.clear()
+    http_client = app.test_client()
+
+    def open_eio_session():
+        resp = http_client.get("/socket.io/?EIO=4&transport=polling")
+        return resp
+
+    def parse_eio_sid(resp):
+        body = resp.get_data(as_text=True)
+        assert body.startswith("0")
+        return json.loads(body[1:])["sid"]
+
+    lob = lobby.create_lobby("Alice", num_ai=0)
+    live_eio_sids = []
+    try:
+        # 1. Real Engine.IO handshakes are capped at MAX_SOCKET_CONNECTIONS (HTTP 503),
+        #    and default `/` namespace connect rejects and closes the Engine.IO session.
+        r1 = open_eio_session()
+        assert r1.status_code == 200
+        sid1 = parse_eio_sid(r1)
+        assert sid1 in eio.sockets
+        assert len(eio.sockets) == 1
+
+        r_over = open_eio_session()
+        assert r_over.status_code == 503
+        assert len(eio.sockets) == 1
+
+        p1 = http_client.post(
+            f"/socket.io/?EIO=4&transport=polling&sid={sid1}",
+            data="40",
+        )
+        assert p1.status_code == 200
+        assert sid1 not in eio.sockets
+        assert len(eio.sockets) == 0
+        assert len(active_sids) == 0
+
+        # 2. Rejected `/game` connect closes the underlying Engine.IO session and frees the cap.
+        r2 = open_eio_session()
+        assert r2.status_code == 200
+        sid2 = parse_eio_sid(r2)
+        assert len(eio.sockets) == 1
+
+        p2 = http_client.post(
+            f"/socket.io/?EIO=4&transport=polling&sid={sid2}",
+            data="40/game,",
+        )
+        assert p2.status_code == 200
+        assert sid2 not in eio.sockets
+        assert len(eio.sockets) == 0
+        assert len(active_sids) == 0
+
+        # 3. Valid `/lobby` connect keeps the Engine.IO session open, and a rejected
+        #    secondary namespace connect on that same eio_sid does NOT tear down `/lobby`.
+        r3 = open_eio_session()
+        assert r3.status_code == 200
+        sid3 = parse_eio_sid(r3)
+        live_eio_sids.append(sid3)
+        assert len(eio.sockets) == 1
+
+        p3 = http_client.post(
+            f"/socket.io/?EIO=4&transport=polling&sid={sid3}",
+            data=f'40/lobby,{{"lobby_code":"{lob.code}"}}',
+        )
+        assert p3.status_code == 200
+        assert sid3 in eio.sockets
+        lobby_sid = socketio.server.manager.sid_from_eio_sid(sid3, "/lobby")
+        assert lobby_sid is not None
+        assert socketio.server.manager.is_connected(lobby_sid, "/lobby")
+
+        # Secondary rejected connect on `/game` keeps `/lobby` and `sid3` alive.
+        p3_bad = http_client.post(
+            f"/socket.io/?EIO=4&transport=polling&sid={sid3}",
+            data="40/game,",
+        )
+        assert p3_bad.status_code == 200
+        assert sid3 in eio.sockets
+        assert socketio.server.manager.is_connected(lobby_sid, "/lobby")
+
+        # Cap still blocks new Engine.IO handshakes while `sid3` is open.
+        r_capped = open_eio_session()
+        assert r_capped.status_code == 503
+        assert len(eio.sockets) == 1
+
+        # 4. SocketIO test_client on default `/` is also cleanly rejected.
+        default_test_client = socketio.test_client(app, namespace="/")
+        assert not default_test_client.is_connected("/")
+    finally:
+        for sid in live_eio_sids:
+            sock = eio.sockets.get(sid)
+            if sock is not None:
+                sock.close(
+                    wait=False,
+                    abort=True,
+                    reason=eio.reason.SERVER_DISCONNECT,
+                )
+                eio.sockets.pop(sid, None)
+        if eio.service_task_event is not None:
+            eio.shutdown()
+        active_sids.clear()
+        lobby_socket.cancel_all_lobby_timers()
+        lobby.reset_store()

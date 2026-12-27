@@ -129,7 +129,7 @@ def create_app(config=None, *, accounts=None):
         async_mode="threading",
         max_http_buffer_size=32 * 1024,
     )
-    install_socket_dispatch(socketio)
+    install_socket_dispatch(socketio, app)
     register_game_socket(socketio)
     register_lobby_socket(socketio, app)
     register_multiplayer_socket(socketio)
