@@ -64,15 +64,19 @@ def test_rate_limits_bound_and_enforced(monkeypatch):
                     )
 
         client = limited_app.test_client()
-        statuses = [
+        responses = [
             client.post(
                 "/leaderboard/reset-month",
                 headers={"X-Admin-Key": "wave3-admin-secret"},
-            ).status_code
+            )
             for _ in range(11)
         ]
+        statuses = [r.status_code for r in responses]
         assert statuses[:10] == [200] * 10
         assert statuses[10] == 429
+        assert responses[10].is_json
+        assert responses[10].json["code"] == "RATE_LIMITED"
+        assert responses[10].json["error"]
     finally:
         with limited_app.app_context():
             db.session.remove()

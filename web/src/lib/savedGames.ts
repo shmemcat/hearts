@@ -62,8 +62,16 @@ export async function listSavedGames(
       };
    }
    const response = await cardsFetch(`${getGameApiUrl()}${path}`, init);
-   const data = await response.json();
-   if (!response.ok || !Array.isArray(data.games))
-      throw new Error(data.error || "Couldn’t load your saved games.");
+   const data = await response.json().catch(() => null);
+   if (
+      !response.ok ||
+      !data ||
+      typeof data !== "object" ||
+      !Array.isArray(data.games)
+   )
+      throw new Error(
+         (typeof data?.error === "string" && data.error) ||
+            "Couldn’t load your saved games."
+      );
    return data.games;
 }

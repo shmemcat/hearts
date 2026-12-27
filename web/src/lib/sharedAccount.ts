@@ -47,6 +47,19 @@ export function getAuthToken(): string | null {
    }
 }
 
+async function parseJsonObject(
+   response: Response
+): Promise<Record<string, unknown> | null> {
+   try {
+      const data: unknown = await response.json();
+      return data && typeof data === "object" && !Array.isArray(data)
+         ? (data as Record<string, unknown>)
+         : null;
+   } catch {
+      return null;
+   }
+}
+
 export function getSharedSession(): Promise<SharedSession> {
    if (!pendingSession) {
       pendingSession = globalThis
@@ -55,15 +68,26 @@ export function getSharedSession(): Promise<SharedSession> {
             cache: "no-store",
          })
          .then(async (response) => {
-            const data = await response.json();
+            const data = await parseJsonObject(response);
+            const errorMessage =
+               typeof data?.error === "string" && data.error
+                  ? data.error
+                  : "Unable to reach your account.";
+            const user = data?.user;
             if (
                !response.ok ||
+               !data ||
                typeof data.csrf_token !== "string" ||
-               !(data.user === null || typeof data.user?.id === "string")
+               !(
+                  user === null ||
+                  (typeof user === "object" &&
+                     user !== null &&
+                     typeof (user as { id?: unknown }).id === "string")
+               )
             )
-               throw new Error(data.error || "Unable to reach your account.");
-            observedSession = data;
-            return data as SharedSession;
+               throw new Error(errorMessage);
+            observedSession = data as unknown as SharedSession;
+            return observedSession;
          })
          .finally(() => {
             pendingSession = undefined;
@@ -89,14 +113,24 @@ export async function sharedAccountRequest(
       },
       body: JSON.stringify(data),
    });
-   const result = await response.json();
-   if (!response.ok)
-      throw new Error(result.error || "Unable to update your account.");
-   if (typeof result.csrf_token !== "string")
+   const result = await parseJsonObject(response);
+   if (!response.ok) {
+      const errorMessage =
+         typeof result?.error === "string" && result.error
+            ? result.error
+            : response.status === 429
+            ? "Too many requests. Please wait a moment and try again."
+            : "Unable to update your account.";
+      throw new Error(errorMessage);
+   }
+   if (!result || typeof result.csrf_token !== "string")
       throw new Error("Unexpected account response.");
-   observedSession = result;
-   window.dispatchEvent(new CustomEvent("cards:session", { detail: result }));
-   return result;
+   const nextSession = result as unknown as SharedSession;
+   observedSession = nextSession;
+   window.dispatchEvent(
+      new CustomEvent("cards:session", { detail: nextSession })
+   );
+   return nextSession;
 }
 
 /** Same-origin Hearts API calls use cookies and CSRF in shared mode; legacy deployments retain JWT behavior. */
@@ -136,8 +170,19 @@ export async function cardsFetch(
    const method = (
       init?.method || (input instanceof Request ? input.method : "GET")
    ).toUpperCase();
-   if (!["GET", "HEAD", "OPTIONS"].includes(method))
-      headers.set("X-CSRF-Token", (await getSharedSession()).csrf_token);
+   if (!["GET", "HEAD", "OPTIONS"].includes(method)) {
+      const isAccountPath = url.pathname.startsWith("/api/account/");
+      if (isAccountPath || observedSession?.user) {
+         headers.set("X-CSRF-Token", (await getSharedSession()).csrf_token);
+      } else {
+         try {
+            headers.set("X-CSRF-Token", (await getSharedSession()).csrf_token);
+         } catch {
+            // Anonymous guests remain playable during an accounts or proxy blip.
+            // Signed-in sessions still fail closed server-side via cookie + CSRF validation.
+         }
+      }
+   }
    const options = {
       ...init,
       method,

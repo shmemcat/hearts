@@ -35,6 +35,9 @@ def create_app(config=None, *, accounts=None):
         COMPONENT_VERSION=os.environ.get("HEARTS_SERVER_VERSION", "development"),
         SOURCE_REVISION=os.environ.get("HEARTS_SOURCE_REVISION", "unknown"),
         MAX_CONTENT_LENGTH=64 * 1024,
+        MAX_SOCKET_CONNECTIONS=int(
+            os.environ.get("HEARTS_MAX_SOCKET_CONNECTIONS", "96")
+        ),
     )
     app.config.update(config or {})
     if not app.config["SQLALCHEMY_DATABASE_URI"]:
@@ -141,6 +144,16 @@ def create_app(config=None, *, accounts=None):
                 code="ACCOUNTS_UNAVAILABLE",
             ),
             503,
+        )
+
+    @app.errorhandler(429)
+    def rate_limited(error):
+        return (
+            jsonify(
+                error="Too many requests. Please wait a moment and try again.",
+                code="RATE_LIMITED",
+            ),
+            429,
         )
 
     @socketio.on_error_default

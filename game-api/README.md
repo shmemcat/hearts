@@ -11,6 +11,7 @@ The game package owns five tables (`active_games`, `user_stats`, `user_preferenc
 - `CARDS_ACCOUNTS_URL`, `CARDS_SERVICE_ID=hearts-game`, `CARDS_SERVICE_TOKEN` configure the private accounts peer. Grant only `sessions.validate` and `profiles.read`.
 - `CARDS_GAME_ACCOUNT_TOKENS` is JSON with a separate `hearts` callback key (at least 32 characters), known to the accounts deletion coordinator.
 - `CORS_ORIGINS`, `TRUSTED_PROXY_HOPS` retain existing origin/proxy behavior. `ADMIN_KEY` protects the existing monthly achievement job.
+- `GUNICORN_THREADS` (default `128`) sets the single `gthread` worker's thread pool size. `HEARTS_MAX_SOCKET_CONNECTIONS` (default `96`) caps active Socket.IO connections below the worker thread count so HTTP APIs and `/health`/`/ready` probes always retain available threads.
 
 Use `uv sync --locked --extra dev`, then `uv run --locked --extra dev pytest -q`. Tests allow only memory or pytest-owned disposable SQLite files. They refuse external databases before opening a connection.
 

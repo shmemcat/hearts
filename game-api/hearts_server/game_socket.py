@@ -8,7 +8,7 @@ from hearts_server.runtime import runtime_state
 
 from typing import Dict
 
-from flask import request, current_app
+from flask import current_app, g, request
 from flask_socketio import emit
 
 from hearts_server.game_routes import _get_runner, _save_to_db, _evict_from_cache
@@ -25,7 +25,7 @@ def _lookup_player_icon(game_id: str) -> str:
     row = ActiveGame.query.filter_by(game_id=game_id, is_multiplayer=False).first()
     if row and row.user_id:
         user = (
-            request.environ.get("cards.game_icon")
+            g.get("cards_game_icon")
             if current_app.extensions.get("remote_accounts_enabled")
             else accounts().public_profiles([row.user_id]).get(row.user_id)
         )

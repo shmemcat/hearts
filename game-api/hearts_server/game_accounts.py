@@ -6,12 +6,14 @@ unchanged. Provision them explicitly before enabling the remote account client.
 
 from contextlib import nullcontext
 from functools import wraps
+import inspect
 import json
 import secrets
 import threading
 import uuid
 from flask import Blueprint, current_app, g, jsonify, request
 from flask_socketio import emit
+from socketio.exceptions import ConnectionRefusedError
 from sqlalchemy import (
     Column,
     DateTime,
@@ -171,6 +173,7 @@ def _cleanup_hearts(user_id):
         if game_id in solo_ids:
             game_socket._sid_to_game_id.pop(sid, None)
             game_socket._sid_to_icon.pop(sid, None)
+            _release_active_socket("/game", sid)
             socketio.server.disconnect(sid, namespace="/game")
     rows = {row.game_id: row for row in ActiveGame.query.filter_by(is_multiplayer=True)}
     for game_id in set(rows) | set(mp._runners) | set(mp._game_auth):
@@ -215,6 +218,7 @@ def _cleanup_hearts(user_id):
                 sid = mp._token_to_sid.pop(token, None)
                 if sid:
                     mp._sid_to_game.pop(sid, None)
+                    _release_active_socket("/multi", sid)
                     socketio.server.disconnect(sid, namespace="/multi")
             changed = True
         if changed:
@@ -222,7 +226,11 @@ def _cleanup_hearts(user_id):
                 row.state_json = runner.to_json()
             if game_id in mp._runners:
                 mp._runners[game_id] = runner
-                request.environ.setdefault("hearts.cleaned_games", set()).add(game_id)
+                cleaned_games = g.get("hearts_cleaned_games")
+                if cleaned_games is None:
+                    cleaned_games = set()
+                    g.hearts_cleaned_games = cleaned_games
+                cleaned_games.add(game_id)
     for value in list(lobby._lobbies.values()):
         for index, seat in enumerate(value.seats):
             if seat and seat.user_id == user_id:
@@ -233,15 +241,18 @@ def _cleanup_hearts(user_id):
                 value.seats[index] = None
                 if sid:
                     lobby_socket._sid_to_lobby.pop(sid, None)
+                    _release_active_socket("/lobby", sid)
                     socketio.server.disconnect(sid, namespace="/lobby")
                 if value.host_token == token:
                     if lobby.migrate_host(value.code) is None:
                         value.host_token = uuid.uuid4().hex
                 if value.status == "finished":
                     lobby_socket.cancel_lobby_timers(value.code)
-                request.environ.setdefault("hearts.cleaned_lobbies", set()).add(
-                    value.code
-                )
+                cleaned_lobbies = g.get("hearts_cleaned_lobbies")
+                if cleaned_lobbies is None:
+                    cleaned_lobbies = set()
+                    g.hearts_cleaned_lobbies = cleaned_lobbies
+                cleaned_lobbies.add(value.code)
     for key in list(_recorded_games):
         if str(key).startswith(str(user_id) + ":"):
             _recorded_games.discard(key)
@@ -343,7 +354,7 @@ def register_private_game_api(app):
                     db.session.commit()
                     from hearts_server.lobby import get_lobby
 
-                    for code in request.environ.pop("hearts.cleaned_lobbies", set()):
+                    for code in g.pop("hearts_cleaned_lobbies", set()):
                         lobby = get_lobby(code)
                         if lobby:
                             if lobby.status == "finished":
@@ -370,7 +381,7 @@ def register_private_game_api(app):
                                         room=f"game:{lobby.previous_game_id}",
                                         namespace="/multi",
                                     )
-                    changed = request.environ.pop("hearts.cleaned_games", set())
+                    changed = g.pop("hearts_cleaned_games", set())
                     if changed:
                         app.extensions["socketio"].start_background_task(
                             resume_cleaned_games, app, changed
@@ -388,19 +399,50 @@ def register_private_game_api(app):
     app.register_blueprint(blueprint)
 
 
-def _prime_identity():
+def _release_active_socket(namespace, sid):
+    active_lock = current_app.extensions.get("active_socket_lock")
+    active_sids = current_app.extensions.get("active_socket_sids")
+    if active_lock is None or active_sids is None:
+        return
+    with active_lock:
+        active_sids.discard((namespace, sid))
+
+
+def _accepts_connect_auth(handler):
+    sig = inspect.signature(handler)
+    for param in sig.parameters.values():
+        if param.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.VAR_POSITIONAL,
+        ):
+            return True
+    return False
+
+
+def _prime_identity(auth=None):
     from hearts_server.account_access import accounts
 
     port = accounts()
-    request.environ.pop("cards.account_event_primed", None)
+    g.pop("cards_account_event_primed", None)
     port.refresh()
     user = port.cookie_user()
     token = request.headers.get("Authorization", "")
     if not user and token.startswith("Bearer "):
-        user = port.legacy_user(token[7:].strip())
-    if not user and request.args.get("auth_token"):
-        user = port.legacy_user(request.args["auth_token"])
-    request.environ["cards.account_event_primed"] = True
+        bearer = token[7:].strip()
+        if bearer:
+            user = port.legacy_user(bearer)
+    if not user and isinstance(auth, dict):
+        raw_auth_token = auth.get("auth_token")
+        auth_token = raw_auth_token.strip() if isinstance(raw_auth_token, str) else ""
+        if auth_token:
+            user = port.legacy_user(auth_token)
+    if not user:
+        raw_arg_token = request.args.get("auth_token")
+        arg_token = raw_arg_token.strip() if isinstance(raw_arg_token, str) else ""
+        if arg_token:
+            user = port.legacy_user(arg_token)
+    g.cards_account_event_primed = True
     if user:
         g.current_user = user
     return user
@@ -410,6 +452,8 @@ def install_remote_runtime(app):
     app.extensions["game_account_gate"] = GameGate()
     app.extensions["remote_accounts_enabled"] = True
     app.extensions["game_socket_identities"] = {}
+    app.extensions["active_socket_sids"] = set()
+    app.extensions["active_socket_lock"] = threading.Lock()
     with app.app_context():
         if db.engine.dialect.name == "sqlite":
             from sqlalchemy import event
@@ -443,17 +487,19 @@ def install_remote_runtime(app):
         ):
             gate = app.extensions["game_account_gate"]
             gate.__enter__()
-            request.environ["cards.game_gate"] = gate
+            g.cards_game_gate = gate
             if user and is_deleted(user.id):
                 return (jsonify(error="Your account is no longer available."), 401)
 
     @app.teardown_request
     def finish_game_request(error):
-        gate = request.environ.pop("cards.game_gate", None)
+        gate = g.pop("cards_game_gate", None)
         if gate:
             gate.__exit__(None, None, None)
-        request.environ.pop("cards.account_event_primed", None)
-        request.environ.pop("cards.remote_accounts", None)
+        g.pop("cards_account_event_primed", None)
+        g.pop("cards_remote_accounts", None)
+        g.pop("hearts_cleaned_games", None)
+        g.pop("hearts_cleaned_lobbies", None)
 
 
 def install_socket_dispatch(socketio):
@@ -463,15 +509,40 @@ def install_socket_dispatch(socketio):
         decorate = original(event, namespace=namespace, **options)
 
         def register(handler):
+            accepts_connect_auth = (
+                _accepts_connect_auth(handler) if event == "connect" else True
+            )
 
             @wraps(handler)
             def wrapped(*args, **kwargs):
                 identities = current_app.extensions["game_socket_identities"]
                 identity_key = (namespace, request.sid)
                 if event == "disconnect":
-                    with game_lock():
-                        identities.pop(identity_key, None)
-                        return handler(*args, **kwargs)
+                    try:
+                        with game_lock():
+                            identities.pop(identity_key, None)
+                            return handler(*args, **kwargs)
+                    finally:
+                        _release_active_socket(namespace, request.sid)
+                reserved = False
+                connected = False
+                if event == "connect":
+                    active_lock = current_app.extensions["active_socket_lock"]
+                    active_sids = current_app.extensions["active_socket_sids"]
+                    max_connections = current_app.config.get(
+                        "MAX_SOCKET_CONNECTIONS", 96
+                    )
+                    with active_lock:
+                        if identity_key not in active_sids:
+                            if (
+                                max_connections >= 0
+                                and len(active_sids) >= max_connections
+                            ):
+                                raise ConnectionRefusedError(
+                                    "Server busy, please retry"
+                                )
+                            active_sids.add(identity_key)
+                            reserved = True
                 try:
                     if not schema_ready():
                         return (
@@ -480,13 +551,18 @@ def install_socket_dispatch(socketio):
                             else {"ok": False, "error": "Game service is not ready."}
                         )
                     db.session.rollback()
+                    has_legacy_token = bool(
+                        request.headers.get("Authorization", "").startswith("Bearer ")
+                        or (request.args.get("auth_token") or "").strip()
+                    )
                     known_guest = (
                         event != "connect"
+                        and not has_legacy_token
                         and identity_key in identities
                         and (identities[identity_key] is None)
                     )
                     if known_guest:
-                        request.environ["cards.remote_accounts"] = {
+                        g.cards_remote_accounts = {
                             "session": {
                                 "user": None,
                                 "session": None,
@@ -494,8 +570,13 @@ def install_socket_dispatch(socketio):
                                 "valid_csrf": False,
                             }
                         }
-                        request.environ["cards.account_event_primed"] = True
-                    user = None if known_guest else _prime_identity()
+                        g.cards_account_event_primed = True
+                    connect_auth = args[0] if (event == "connect" and args) else None
+                    user = (
+                        None
+                        if known_guest
+                        else _prime_identity(auth=connect_auth)
+                    )
                     if event == "connect" and namespace == "/game":
                         from hearts_server.models import ActiveGame
                         from hearts_server.account_access import accounts
@@ -505,7 +586,7 @@ def install_socket_dispatch(socketio):
                             is_multiplayer=False,
                         ).first()
                         if row and row.user_id:
-                            request.environ["cards.game_icon"] = (
+                            g.cards_game_icon = (
                                 accounts()
                                 .public_profiles([row.user_id])
                                 .get(row.user_id)
@@ -550,14 +631,24 @@ def install_socket_dispatch(socketio):
                                     namespace=namespace,
                                 )
                                 return {"ok": False}
-                        result = handler(*args, **kwargs)
+                        if event == "connect":
+                            result = (
+                                handler(*args, **kwargs)
+                                if accepts_connect_auth
+                                else handler()
+                            )
+                        else:
+                            result = handler(*args, **kwargs)
                         if event == "connect" and result is not False:
                             identities[identity_key] = user.id if user else None
+                            connected = True
                         return result
                 finally:
-                    request.environ.pop("cards.account_event_primed", None)
-                    request.environ.pop("cards.remote_accounts", None)
-                    request.environ.pop("cards.game_icon", None)
+                    if reserved and not connected:
+                        _release_active_socket(namespace, request.sid)
+                    g.pop("cards_account_event_primed", None)
+                    g.pop("cards_remote_accounts", None)
+                    g.pop("cards_game_icon", None)
 
             return decorate(wrapped)
 

@@ -153,4 +153,122 @@ describe("shared account transport", () => {
       await api.cardsFetch("/api/me", options);
       expect(mockFetch).toHaveBeenCalledWith("/api/me", options);
    });
+
+   it("surfaces a clean error instead of SyntaxError on empty or HTML session responses", async () => {
+      const api = await import("./sharedAccount");
+      mockFetch.mockResolvedValueOnce({
+         ok: false,
+         status: 502,
+         json: async () => {
+            throw new SyntaxError(
+               "Failed to execute 'json' on 'Response': Unexpected end of JSON input"
+            );
+         },
+      });
+      await expect(api.getSharedSession()).rejects.toThrow(
+         "Unable to reach your account."
+      );
+
+      mockFetch.mockResolvedValueOnce({
+         ok: false,
+         status: 503,
+         json: async () => {
+            throw new SyntaxError("Unexpected token '<'");
+         },
+      });
+      await expect(api.getSharedSession()).rejects.toThrow(
+         "Unable to reach your account."
+      );
+   });
+
+   it("surfaces clean errors from sharedAccountRequest on empty 502 and HTML 429 responses", async () => {
+      const api = await import("./sharedAccount");
+      mockFetch.mockResolvedValueOnce(response(session)).mockResolvedValueOnce({
+         ok: false,
+         status: 502,
+         json: async () => {
+            throw new SyntaxError("Unexpected end of JSON input");
+         },
+      });
+      await expect(
+         api.sharedAccountRequest("profile", { profile_icon: "cat" }, "42")
+      ).rejects.toThrow("Unable to update your account.");
+
+      mockFetch.mockResolvedValueOnce(response(session)).mockResolvedValueOnce({
+         ok: false,
+         status: 429,
+         json: async () => {
+            throw new SyntaxError("Unexpected token '<'");
+         },
+      });
+      await expect(
+         api.sharedAccountRequest("profile", { profile_icon: "cat" }, "42")
+      ).rejects.toThrow(
+         "Too many requests. Please wait a moment and try again."
+      );
+   });
+
+   it("lets anonymous guest game mutations proceed when the session endpoint has a 502 blip", async () => {
+      const api = await import("./sharedAccount");
+      mockFetch
+         .mockResolvedValueOnce({
+            ok: false,
+            status: 502,
+            json: async () => {
+               throw new SyntaxError("Unexpected end of JSON input");
+            },
+         })
+         .mockResolvedValueOnce(response({ game_id: "guest-1" }));
+
+      const res = await api.cardsFetch("/api/hearts/games/start", {
+         method: "POST",
+         headers: { "Content-Type": "application/json" },
+         body: JSON.stringify({ difficulty: "easy" }),
+      });
+
+      expect(res.ok).toBe(true);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(mockFetch.mock.calls[1][0]).toContain("/api/hearts/games/start");
+      expect(mockFetch.mock.calls[1][1].headers.get("X-CSRF-Token")).toBeNull();
+   });
+
+   it("fails closed on game mutations when signed in and the session endpoint fails", async () => {
+      const api = await import("./sharedAccount");
+      mockFetch.mockResolvedValueOnce(response(session)).mockResolvedValueOnce({
+         ok: false,
+         status: 502,
+         json: async () => {
+            throw new SyntaxError("Unexpected end of JSON input");
+         },
+      });
+
+      await api.getSharedSession();
+      await expect(
+         api.cardsFetch("/api/hearts/games/start", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: "{}",
+         })
+      ).rejects.toThrow("Unable to reach your account.");
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+   });
+
+   it("fails closed on /api/account/* mutations even when not signed in", async () => {
+      const api = await import("./sharedAccount");
+      mockFetch.mockResolvedValueOnce({
+         ok: false,
+         status: 502,
+         json: async () => {
+            throw new SyntaxError("Unexpected end of JSON input");
+         },
+      });
+
+      await expect(
+         api.cardsFetch("/api/forgot-password", {
+            method: "POST",
+            body: "{}",
+         })
+      ).rejects.toThrow("Unable to reach your account.");
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+   });
 });
