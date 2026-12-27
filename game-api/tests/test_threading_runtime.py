@@ -147,7 +147,9 @@ def test_cancelled_timer_race_cleans_up_session_and_is_noop(app, monkeypatch):
         lobby.reset_store()
 
 
-def test_storage_cleanup_daemon_thread_cleans_session_and_stops(monkeypatch):
+def test_storage_cleanup_daemon_thread_cleans_session_and_stops(
+    monkeypatch, tmp_path
+):
     from hearts_server import storage_cleanup
 
     ran = threading.Event()
@@ -171,20 +173,20 @@ def test_storage_cleanup_daemon_thread_cleans_session_and_stops(monkeypatch):
         {
             "TESTING": True,
             "START_STORAGE_CLEANUP": True,
-            "SQLALCHEMY_DATABASE_URI": "sqlite://",
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'storage_cleanup.sqlite'}",
             "CARDS_PUBLIC_URL": ORIGIN,
             "RATELIMIT_ENABLED": False,
             "GAME_ACCOUNT_TOKENS": {"hearts": CALLBACK_KEY},
         },
         accounts=AccountPeer(),
     )
+    thread = bg_app.extensions["storage_cleanup_thread"]
     try:
         with bg_app.app_context():
             db.session.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY)"))
             db.session.commit()
             upgrade_schema()
 
-        thread = bg_app.extensions["storage_cleanup_thread"]
         assert thread.daemon is True
         assert ran.wait(timeout=2)
         assert removed.wait(timeout=2)
@@ -194,6 +196,7 @@ def test_storage_cleanup_daemon_thread_cleans_session_and_stops(monkeypatch):
         assert not thread.is_alive()
     finally:
         bg_app.extensions["storage_cleanup_stop"].set()
+        thread.join(timeout=2)
         with bg_app.app_context():
             db.session.remove()
             db.engine.dispose()
@@ -594,7 +597,9 @@ def test_lobby_auth_dict_token_join_revocation_failed_connect_and_delete_cleanup
         lobby.reset_store()
 
 
-def test_concurrent_socket_events_on_same_sid_isolate_primed_cache(monkeypatch):
+def test_concurrent_socket_events_on_same_sid_isolate_primed_cache(
+    monkeypatch, tmp_path
+):
     from hearts_server.account_access import accounts
     from tests.conftest import add_profile
 
@@ -602,92 +607,92 @@ def test_concurrent_socket_events_on_same_sid_isolate_primed_cache(monkeypatch):
     concurrent_app = create_app(
         {
             "TESTING": True,
-            "SQLALCHEMY_DATABASE_URI": "sqlite://",
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'concurrent_events.sqlite'}",
             "CARDS_PUBLIC_URL": ORIGIN,
             "RATELIMIT_ENABLED": False,
             "GAME_ACCOUNT_TOKENS": {"hearts": CALLBACK_KEY},
         },
         accounts=peer,
     )
-    with concurrent_app.app_context():
-        db.session.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY)"))
-        db.session.commit()
-        upgrade_schema()
-        add_profile(concurrent_app, 42, "Alice", icon="cat")
-
-    peer.tokens["signed-session"] = 42
-    socketio = concurrent_app.extensions["socketio"]
-    gate = concurrent_app.extensions["game_account_gate"]
-
-    primed_a = threading.Event()
-    finished_b = threading.Event()
-    inside_gate_rpcs = []
-    observed_users = []
-    errors = []
-
-    real_call = peer._call
-
-    def tracking_call(path, data, browser=False):
-        if gate.owner == threading.get_ident():
-            inside_gate_rpcs.append(path)
-        return real_call(path, data, browser=browser)
-
-    monkeypatch.setattr(peer, "_call", tracking_call)
-
-    from hearts_server import game_accounts
-
-    real_prime = game_accounts._prime_identity
-    thread_a_id = None
-
-    def coordinated_prime(auth=None):
-        user = real_prime(auth=auth)
-        if threading.get_ident() == thread_a_id:
-            primed_a.set()
-            assert finished_b.wait(timeout=2), "Thread B did not finish before timeout"
-        return user
-
-    monkeypatch.setattr(game_accounts, "_prime_identity", coordinated_prime)
-
-    @socketio.on("race_probe", namespace="/lobby")
-    def on_race_probe(data):
-        user = accounts().cookie_user()
-        observed_users.append((data["worker"], user.id if user else None))
-        return {"ok": True}
-
-    sid = "shared-sid-race"
-    # Build one shared WSGI environ dict, matching Flask-SocketIO's per-sid handshake environ.
-    with concurrent_app.test_request_context(
-        "/socket.io/", headers={"Cookie": "cards_session=signed-session"}
-    ) as ctx:
-        shared_environ = dict(ctx.request.environ)
-    shared_environ["flask.app"] = concurrent_app
-    concurrent_app.extensions["game_socket_identities"][("/lobby", sid)] = 42
-    monkeypatch.setattr(
-        socketio.server, "get_environ", lambda s, namespace=None: shared_environ
-    )
-
-    wrapped_handler = socketio.server.handlers["/lobby"]["race_probe"]
-
-    def run_a():
-        nonlocal thread_a_id
-        thread_a_id = threading.get_ident()
-        try:
-            res = wrapped_handler(sid, {"worker": "A"})
-            assert res == {"ok": True}
-        except BaseException as exc:
-            errors.append(("A", exc))
-
-    def run_b():
-        try:
-            assert primed_a.wait(timeout=2), "Thread A did not prime before timeout"
-            res = wrapped_handler(sid, {"worker": "B"})
-            assert res == {"ok": True}
-        except BaseException as exc:
-            errors.append(("B", exc))
-        finally:
-            finished_b.set()
-
     try:
+        with concurrent_app.app_context():
+            db.session.execute(text("CREATE TABLE users (id INTEGER PRIMARY KEY)"))
+            db.session.commit()
+            upgrade_schema()
+            add_profile(concurrent_app, 42, "Alice", icon="cat")
+
+        peer.tokens["signed-session"] = 42
+        socketio = concurrent_app.extensions["socketio"]
+        gate = concurrent_app.extensions["game_account_gate"]
+
+        primed_a = threading.Event()
+        finished_b = threading.Event()
+        inside_gate_rpcs = []
+        observed_users = []
+        errors = []
+
+        real_call = peer._call
+
+        def tracking_call(path, data, browser=False):
+            if gate.owner == threading.get_ident():
+                inside_gate_rpcs.append(path)
+            return real_call(path, data, browser=browser)
+
+        monkeypatch.setattr(peer, "_call", tracking_call)
+
+        from hearts_server import game_accounts
+
+        real_prime = game_accounts._prime_identity
+        thread_a_id = None
+
+        def coordinated_prime(auth=None):
+            user = real_prime(auth=auth)
+            if threading.get_ident() == thread_a_id:
+                primed_a.set()
+                assert finished_b.wait(timeout=2), "Thread B did not finish before timeout"
+            return user
+
+        monkeypatch.setattr(game_accounts, "_prime_identity", coordinated_prime)
+
+        @socketio.on("race_probe", namespace="/lobby")
+        def on_race_probe(data):
+            user = accounts().cookie_user()
+            observed_users.append((data["worker"], user.id if user else None))
+            return {"ok": True}
+
+        sid = "shared-sid-race"
+        # Build one shared WSGI environ dict, matching Flask-SocketIO's per-sid handshake environ.
+        with concurrent_app.test_request_context(
+            "/socket.io/", headers={"Cookie": "cards_session=signed-session"}
+        ) as ctx:
+            shared_environ = dict(ctx.request.environ)
+        shared_environ["flask.app"] = concurrent_app
+        concurrent_app.extensions["game_socket_identities"][("/lobby", sid)] = 42
+        monkeypatch.setattr(
+            socketio.server, "get_environ", lambda s, namespace=None: shared_environ
+        )
+
+        wrapped_handler = socketio.server.handlers["/lobby"]["race_probe"]
+
+        def run_a():
+            nonlocal thread_a_id
+            thread_a_id = threading.get_ident()
+            try:
+                res = wrapped_handler(sid, {"worker": "A"})
+                assert res == {"ok": True}
+            except BaseException as exc:
+                errors.append(("A", exc))
+
+        def run_b():
+            try:
+                assert primed_a.wait(timeout=2), "Thread A did not prime before timeout"
+                res = wrapped_handler(sid, {"worker": "B"})
+                assert res == {"ok": True}
+            except BaseException as exc:
+                errors.append(("B", exc))
+            finally:
+                finished_b.set()
+
         t_a = threading.Thread(target=run_a)
         t_b = threading.Thread(target=run_b)
         t_a.start()
@@ -1079,6 +1084,128 @@ def test_polling_connect_error_delivers_structured_payload_and_cleans_up(
                 )
         if eio.service_task_event is not None:
             eio.shutdown()
+        active_sids.clear()
+        lobby_socket.cancel_all_lobby_timers()
+        lobby.reset_store()
+
+
+def test_malformed_websocket_upgrade_returns_400_and_never_leaks_eio_sessions(app):
+    import http.client
+    import time
+    import simple_websocket
+    from werkzeug.serving import make_server
+
+    def raw_http_get(port, path, headers):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", path, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read()
+            return resp.status, body
+        finally:
+            conn.close()
+
+    def wait_for(predicate, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return predicate()
+
+    lobby.reset_store()
+    lobby_socket.cancel_all_lobby_timers()
+    lobby_socket._sid_to_lobby.clear()
+
+    app.config["MAX_SOCKET_CONNECTIONS"] = 2
+    sio = app.extensions["socketio"].server
+    eio = sio.eio
+    active_sids = app.extensions["active_socket_sids"]
+    active_sids.clear()
+
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    ws_path = "/socket.io/?EIO=4&transport=websocket"
+    polling_path = "/socket.io/?EIO=4&transport=polling"
+    ws_url = f"ws://127.0.0.1:{port}{ws_path}"
+
+    try:
+        # 1. WSGI check: Upgrade: websocket without Connection: Upgrade returns 400 with no leak.
+        wsgi_resp = app.test_client().get(ws_path, headers={"Upgrade": "websocket"})
+        assert wsgi_resp.status_code == 400
+        assert len(eio.sockets) == 0
+        assert len(sio.environ) == 0
+
+        # 2. Live server: malformed WebSocket GETs missing Connection: Upgrade return 400 and do not leak.
+        for headers in (
+            {"Upgrade": "websocket"},
+            {"Upgrade": "websocket", "Connection": "keep-alive"},
+        ):
+            status, _body = raw_http_get(port, ws_path, headers)
+            assert status == 400
+            assert len(eio.sockets) == 0
+            assert len(sio.environ) == 0
+            assert len(active_sids) == 0
+
+        # 3. Live server: Upgrade: websocket + Connection: Upgrade without valid Sec-WebSocket-* headers
+        #    return 400 (not 500) and close any newly created EIO session immediately.
+        for headers in (
+            {"Upgrade": "websocket", "Connection": "Upgrade"},
+            {
+                "Upgrade": "websocket",
+                "Connection": "keep-alive, Upgrade",
+                "Sec-WebSocket-Version": "13",
+            },
+            {
+                "Upgrade": "websocket",
+                "Connection": "Upgrade",
+                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+            },
+            {
+                "Upgrade": "websocket",
+                "Connection": "Upgrade",
+                "Sec-WebSocket-Version": "99",
+                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+            },
+        ):
+            status, _body = raw_http_get(port, ws_path, headers)
+            assert status == 400
+            assert len(eio.sockets) == 0
+            assert len(sio.environ) == 0
+            assert len(active_sids) == 0
+
+        # 4. Under MAX_SOCKET_CONNECTIONS=2, subsequent legitimate polling + WebSocket connects both succeed.
+        poll_status, poll_body = raw_http_get(port, polling_path, {})
+        assert poll_status == 200
+        assert poll_body.startswith(b"0")
+        assert len(eio.sockets) == 1
+
+        ws_client = simple_websocket.Client.connect(ws_url)
+        try:
+            open_pkt = ws_client.receive(timeout=2)
+            assert open_pkt.startswith("0")
+            assert len(eio.sockets) == 2
+        finally:
+            if ws_client.connected:
+                ws_client.close()
+        assert wait_for(lambda: len(eio.sockets) == 1)
+    finally:
+        for sid in list(eio.sockets):
+            sock = eio.sockets.pop(sid, None)
+            if sock is not None:
+                sock.close(
+                    wait=False,
+                    abort=True,
+                    reason=eio.reason.SERVER_DISCONNECT,
+                )
+        if eio.service_task_event is not None:
+            eio.shutdown()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
         active_sids.clear()
         lobby_socket.cancel_all_lobby_timers()
         lobby.reset_store()

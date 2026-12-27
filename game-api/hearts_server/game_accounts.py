@@ -16,6 +16,7 @@ from engineio import packet as eio_packet
 from flask import Blueprint, current_app, g, jsonify, request
 from flask_socketio import emit
 from socketio.exceptions import ConnectionRefusedError
+from wsproto.utilities import ProtocolError as WebSocketProtocolError
 from sqlalchemy import (
     Column,
     DateTime,
@@ -692,10 +693,42 @@ def install_socket_dispatch(socketio, app=None):
             else:
                 eio_pending[0] = max(0, eio_pending[0] - 1)
 
+    def _close_eio_session(eio_sid):
+        with closing_lock:
+            timer = closing_eio_sids.pop(eio_sid, None)
+        if timer is not None:
+            timer.cancel()
+        sock = eio.sockets.pop(eio_sid, None)
+        if sock is not None:
+            sock.close(
+                wait=False,
+                abort=True,
+                reason=eio.reason.SERVER_DISCONNECT,
+            )
+        server.environ.pop(eio_sid, None)
+
+    def _bad_websocket_request(message="Invalid websocket upgrade"):
+        bad = eio._bad_request(message)
+        bad["headers"] = [
+            *bad["headers"],
+            ("Cache-Control", "no-store"),
+            ("X-Content-Type-Options", "nosniff"),
+        ]
+        return bad
+
+    def _has_websocket_upgrade_headers(environ):
+        upgrade = (environ.get("HTTP_UPGRADE") or "").strip().lower()
+        connections = [
+            part.strip().lower()
+            for part in (environ.get("HTTP_CONNECTION") or "").split(",")
+        ]
+        return upgrade == "websocket" and "upgrade" in connections
+
     original_eio_connect = eio._handle_connect
     original_eio_connect_handler = eio.handlers.get("connect")
 
     def wrapped_eio_connect_handler(sid, environ):
+        eio_pending_local.eio_sid = sid
         _release_eio_pending()
         sock = eio.sockets.get(sid)
         if sock is not None:
@@ -744,6 +777,8 @@ def install_socket_dispatch(socketio, app=None):
     eio.shutdown = wrapped_eio_shutdown
 
     def bounded_eio_connect(environ, start_response, transport, jsonp_index=None):
+        if transport == "websocket" and not _has_websocket_upgrade_headers(environ):
+            return _bad_websocket_request()
         target_app = app or environ.get("flask.app")
         max_connections = (
             target_app.config.get("MAX_SOCKET_CONNECTIONS", 96)
@@ -755,6 +790,7 @@ def install_socket_dispatch(socketio, app=None):
             if target_app is not None
             else None
         )
+        eio_pending_local.eio_sid = None
         if max_connections >= 0:
             lock_ctx = active_lock if active_lock is not None else nullcontext()
             with lock_ctx:
@@ -778,12 +814,26 @@ def install_socket_dispatch(socketio, app=None):
                     }
                 eio_pending[0] += 1
                 eio_pending_local.active = True
+        failed = False
         try:
             return original_eio_connect(
                 environ, start_response, transport, jsonp_index
             )
+        except WebSocketProtocolError:
+            failed = True
+            if transport == "websocket":
+                return _bad_websocket_request()
+            raise
+        except BaseException:
+            failed = True
+            raise
         finally:
+            eio_sid = getattr(eio_pending_local, "eio_sid", None)
+            eio_pending_local.eio_sid = None
             _release_eio_pending()
+            if eio_sid is not None and (transport == "websocket" or failed):
+                if eio_sid in eio.sockets or eio_sid in server.environ:
+                    _close_eio_session(eio_sid)
 
     eio._handle_connect = bounded_eio_connect
 
