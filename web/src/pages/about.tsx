@@ -55,9 +55,13 @@ export default function About() {
                   <StyledLink href="https://cards.shmem.dev/golf/">
                      Golf
                   </StyledLink>
-                  , and{" "}
+                  ,{" "}
                   <StyledLink href="https://cards.shmem.dev/hand-and-foot/">
                      Hand and Foot
+                  </StyledLink>
+                  , and{" "}
+                  <StyledLink href="https://cards.shmem.dev/blackjack/">
+                     Blackjack
                   </StyledLink>
                   . Check out my{" "}
                   <StyledLink
