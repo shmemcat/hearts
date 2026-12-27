@@ -432,6 +432,15 @@
       background-color: transparent;
    }
 
+   .content-border-container:has([class*="playContent"]) {
+      height: 100dvh;
+      min-height: 0;
+      overflow: clip;
+      display: flex;
+      flex-direction: column;
+      padding: 20px 20px max(12px, env(safe-area-inset-bottom, 0px));
+   }
+
    .content-border-container-menu {
       width: 100%;
       margin: 0;

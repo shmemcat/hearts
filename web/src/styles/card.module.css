@@ -194,10 +194,18 @@
    }
 
    .cardLarge {
+      width: var(--hearts-trick-card-w, 90px);
+      min-width: var(--hearts-trick-card-w, 90px);
+      height: var(--hearts-trick-card-h, 126px);
       align-items: center;
       justify-content: center;
       padding: 6px 8px;
-      font-size: 1.5rem;
+      font-size: clamp(
+         1.25rem,
+         calc(var(--hearts-trick-card-w, 90px) * 0.27),
+         1.85rem
+      );
+      line-height: 1.25;
    }
 
    .cardSmall {

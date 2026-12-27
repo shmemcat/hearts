@@ -384,16 +384,19 @@
    .playContent {
       width: 100%;
       padding: 0 4px;
-      padding-bottom: 140px;
+      padding-bottom: 0;
    }
    .phaseHint {
       position: fixed;
-      bottom: 130px;
+      bottom: calc(
+         clamp(124px, calc(124px + (100dvh - 667px) * 0.08), 146px) +
+            env(safe-area-inset-bottom, 0px)
+      );
       left: 0;
       right: 0;
       z-index: 21;
       font-size: 1.1rem;
-      margin-bottom: 16px;
+      margin-bottom: 12px;
       text-align: center;
    }
    .roundSummaryBlock {

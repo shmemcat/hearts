@@ -1,11 +1,27 @@
-/* Mobile game table — absolute positioning layout */
+/* Mobile game table — fluid viewport-height layout */
 
 .container {
+   --hearts-trick-card-w: clamp(
+      72px,
+      min(24.5vw, calc(72px + (100dvh - 667px) * 0.125)),
+      104px
+   );
+   --hearts-trick-card-h: calc(var(--hearts-trick-card-w) * 1.4);
+   --hearts-trick-w: clamp(
+      172px,
+      min(
+         calc(100vw - 48px - var(--hearts-trick-card-w) * 1.4),
+         calc(var(--hearts-trick-card-w) * 2.28)
+      ),
+      238px
+   );
+   --hearts-trick-h: calc(var(--hearts-trick-card-h) * 1.45);
+   --hearts-seat-gap: clamp(8px, 1.3dvh, 14px);
    position: relative;
    width: 100%;
-   height: 470px;
-   margin-top: 10px;
-   min-height: 340px;
+   height: clamp(390px, calc(100dvh - 224px), 708px);
+   margin-top: 6px;
+   min-height: 360px;
 }
 
 /* ── Trick center area ────────────────────────────────── */
@@ -14,21 +30,27 @@
    left: 50%;
    top: 50%;
    transform: translate(-50%, -50%);
-   width: 200px;
-   height: 180px;
+   width: var(--hearts-trick-w);
+   height: var(--hearts-trick-h);
 }
 
 /* ── Seat positions ───────────────────────────────────── */
 .seatTop {
    position: absolute;
-   top: 4px;
+   bottom: calc(
+      50% + var(--hearts-trick-h) / 2 + var(--hearts-trick-card-h) * 0.7 +
+         var(--hearts-seat-gap)
+   );
    left: 50%;
    transform: translateX(-50%);
 }
 
 .seatBottom {
    position: absolute;
-   bottom: 4px;
+   top: calc(
+      50% + var(--hearts-trick-h) / 2 + var(--hearts-trick-card-h) * 0.7 +
+         var(--hearts-seat-gap)
+   );
    left: 50%;
    transform: translateX(-50%);
 }

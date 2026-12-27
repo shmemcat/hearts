@@ -66,6 +66,7 @@
 /* ── Mobile: compact colored badge + heart count ──────── */
 
 .gameTableSeatMobile {
+   margin: 0;
    padding: 8px 10px;
    min-width: auto;
    gap: 2px;

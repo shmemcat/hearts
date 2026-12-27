@@ -163,11 +163,18 @@
    }
 }
 
-/* ── Mobile: large trick slots ─────────────────────────── */
+/* ── Mobile: fluid trick slots ─────────────────────────── */
 @media only screen and (max-width: 768px) {
    .trickSlotEmpty {
-      width: 90px;
-      height: 126px;
+      width: var(--hearts-trick-card-w, 90px);
+      height: var(--hearts-trick-card-h, 126px);
+   }
+   .trickTableCenterIcon {
+      font-size: clamp(
+         1.65rem,
+         calc(var(--hearts-trick-card-w, 90px) * 0.34),
+         2.35rem
+      );
    }
    .trickTableSlotBottom {
       transform: translate(-50%, 70%);
