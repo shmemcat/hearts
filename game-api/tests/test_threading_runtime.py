@@ -747,11 +747,18 @@ def test_engineio_connection_cap_and_default_namespace_rejection(app):
             data="40",
         )
         assert p1.status_code == 200
+        g1 = http_client.get(
+            f"/socket.io/?EIO=4&transport=polling&sid={sid1}",
+        )
+        assert g1.status_code == 200
+        g1_packets = g1.get_data(as_text=True).split("\x1e")
+        assert any(pkt.startswith("44") for pkt in g1_packets)
+        assert g1_packets[-1] == "1"
         assert sid1 not in eio.sockets
         assert len(eio.sockets) == 0
         assert len(active_sids) == 0
 
-        # 2. Rejected `/game` connect closes the underlying Engine.IO session and frees the cap.
+        # 2. Rejected `/game` connect drains CONNECT_ERROR + CLOSE on GET and frees the cap.
         r2 = open_eio_session()
         assert r2.status_code == 200
         sid2 = parse_eio_sid(r2)
@@ -762,6 +769,13 @@ def test_engineio_connection_cap_and_default_namespace_rejection(app):
             data="40/game,",
         )
         assert p2.status_code == 200
+        g2 = http_client.get(
+            f"/socket.io/?EIO=4&transport=polling&sid={sid2}",
+        )
+        assert g2.status_code == 200
+        g2_packets = g2.get_data(as_text=True).split("\x1e")
+        assert any(pkt.startswith("44/game,") for pkt in g2_packets)
+        assert g2_packets[-1] == "1"
         assert sid2 not in eio.sockets
         assert len(eio.sockets) == 0
         assert len(active_sids) == 0
@@ -811,6 +825,258 @@ def test_engineio_connection_cap_and_default_namespace_rejection(app):
                     reason=eio.reason.SERVER_DISCONNECT,
                 )
                 eio.sockets.pop(sid, None)
+        if eio.service_task_event is not None:
+            eio.shutdown()
+        active_sids.clear()
+        lobby_socket.cancel_all_lobby_timers()
+        lobby.reset_store()
+
+
+def test_batched_polling_post_after_rejected_connect_has_no_keyerror_or_zombie_sid(
+    app, monkeypatch
+):
+    import json
+    from engineio import packet as eio_packet
+
+    lobby.reset_store()
+    lobby_socket.cancel_all_lobby_timers()
+    lobby_socket._sid_to_lobby.clear()
+
+    socketio = app.extensions["socketio"]
+    server = socketio.server
+    eio = server.eio
+    active_sids = app.extensions["active_socket_sids"]
+    active_sids.clear()
+    http_client = app.test_client()
+
+    logged_exceptions = []
+    real_logger_exception = eio.logger.exception
+
+    def tracking_exception(msg, *args, **kwargs):
+        logged_exceptions.append((msg, args))
+        return real_logger_exception(msg, *args, **kwargs)
+
+    monkeypatch.setattr(eio.logger, "exception", tracking_exception)
+
+    lob = lobby.create_lobby("Alice", num_ai=0)
+    try:
+        # 1. Batched polling POST: rejected default `/` followed by `/lobby` in one POST.
+        r1 = http_client.get("/socket.io/?EIO=4&transport=polling")
+        assert r1.status_code == 200
+        sid1 = json.loads(r1.get_data(as_text=True)[1:])["sid"]
+
+        p1 = http_client.post(
+            f"/socket.io/?EIO=4&transport=polling&sid={sid1}",
+            data=f'40\x1e40/lobby,{{"lobby_code":"{lob.code}"}}',
+        )
+        assert p1.status_code == 200
+        assert logged_exceptions == []
+        assert server.manager.sid_from_eio_sid(sid1, "/lobby") is None
+        assert sid1 not in server.environ
+
+        g1 = http_client.get(f"/socket.io/?EIO=4&transport=polling&sid={sid1}")
+        assert g1.status_code == 200
+        g1_packets = g1.get_data(as_text=True).split("\x1e")
+        assert any(pkt.startswith("44") for pkt in g1_packets)
+        assert g1_packets[-1] == "1"
+        assert sid1 not in eio.sockets
+        assert server.manager.sid_from_eio_sid(sid1, "/lobby") is None
+        assert len(active_sids) == 0
+
+        # 2. Batched polling POST with bare `40\x1e40/lobby,` also produces zero exceptions
+        #    and leaves no zombie `/lobby` sid.
+        r2 = http_client.get("/socket.io/?EIO=4&transport=polling")
+        assert r2.status_code == 200
+        sid2 = json.loads(r2.get_data(as_text=True)[1:])["sid"]
+
+        p2 = http_client.post(
+            f"/socket.io/?EIO=4&transport=polling&sid={sid2}",
+            data="40\x1e40/lobby,",
+        )
+        assert p2.status_code == 200
+        assert logged_exceptions == []
+        assert server.manager.sid_from_eio_sid(sid2, "/lobby") is None
+
+        g2 = http_client.get(f"/socket.io/?EIO=4&transport=polling&sid={sid2}")
+        assert g2.status_code == 200
+        assert sid2 not in eio.sockets
+        assert server.manager.sid_from_eio_sid(sid2, "/lobby") is None
+
+        # 3. WebSocket (`sock.upgraded = True`) rejects and closes immediately while
+        #    preventing any follow-up namespace connect from raising KeyError or leaking.
+        r3 = http_client.get("/socket.io/?EIO=4&transport=polling")
+        assert r3.status_code == 200
+        sid3 = json.loads(r3.get_data(as_text=True)[1:])["sid"]
+        sock3 = eio.sockets[sid3]
+        sock3.upgraded = True
+
+        sock3.receive(eio_packet.Packet(eio_packet.MESSAGE, "0"))
+        assert sock3.closed is True
+        assert sid3 not in eio.sockets
+        assert sid3 not in server.environ
+
+        sock3.receive(eio_packet.Packet(eio_packet.MESSAGE, "0/lobby,"))
+        assert logged_exceptions == []
+        assert server.manager.sid_from_eio_sid(sid3, "/lobby") is None
+        drained = [pkt.encode() for pkt in sock3.poll()]
+        assert any(pkt.startswith("44") for pkt in drained)
+        assert drained[-1] == "1"
+        assert sock3.poll() == []
+    finally:
+        for sid in list(eio.sockets):
+            sock = eio.sockets.pop(sid, None)
+            if sock is not None:
+                sock.close(
+                    wait=False,
+                    abort=True,
+                    reason=eio.reason.SERVER_DISCONNECT,
+                )
+        if eio.service_task_event is not None:
+            eio.shutdown()
+        active_sids.clear()
+        lobby_socket.cancel_all_lobby_timers()
+        lobby.reset_store()
+
+
+def test_polling_connect_error_delivers_structured_payload_and_cleans_up(
+    app, monkeypatch
+):
+    import json
+    import time
+    from engineio import packet as eio_packet
+    from hearts_server import game_accounts
+
+    assert game_accounts.POLLING_CLOSE_DRAIN_SECONDS == 1.5
+
+    lobby.reset_store()
+    lobby_socket.cancel_all_lobby_timers()
+    lobby_socket._sid_to_lobby.clear()
+
+    app.config["MAX_SOCKET_CONNECTIONS"] = 1
+    socketio = app.extensions["socketio"]
+    server = socketio.server
+    eio = server.eio
+    active_sids = app.extensions["active_socket_sids"]
+    active_sids.clear()
+    http_client = app.test_client()
+
+    logged_exceptions = []
+    real_logger_exception = eio.logger.exception
+
+    def tracking_exception(msg, *args, **kwargs):
+        logged_exceptions.append((msg, args))
+        return real_logger_exception(msg, *args, **kwargs)
+
+    monkeypatch.setattr(eio.logger, "exception", tracking_exception)
+
+    lob = lobby.create_lobby("Alice", num_ai=0)
+    try:
+        # 1. Real polling flow: GET handshake -> POST 40/lobby,{"lobby_code":"NOPE"} -> GET poll
+        #    must return HTTP 200 with full structured LOBBY_NOT_FOUND payload + CLOSE,
+        #    and remove eio_sid immediately after that single draining GET poll.
+        r1 = http_client.get("/socket.io/?EIO=4&transport=polling")
+        assert r1.status_code == 200
+        sid1 = json.loads(r1.get_data(as_text=True)[1:])["sid"]
+        assert sid1 in eio.sockets
+
+        p1 = http_client.post(
+            f"/socket.io/?EIO=4&transport=polling&sid={sid1}",
+            data='40/lobby,{"lobby_code":"NOPE"}',
+        )
+        assert p1.status_code == 200
+        assert sid1 in eio.sockets
+        assert sid1 not in server.environ
+
+        # Any further namespace connect on the closing eio_sid is blocked cleanly.
+        p1_followup = http_client.post(
+            f"/socket.io/?EIO=4&transport=polling&sid={sid1}",
+            data=f'40/lobby,{{"lobby_code":"{lob.code}"}}',
+        )
+        assert p1_followup.status_code == 200
+        assert logged_exceptions == []
+        assert server.manager.sid_from_eio_sid(sid1, "/lobby") is None
+
+        # Draining GET poll receives HTTP 200 with structured CONNECT_ERROR + CLOSE.
+        g1 = http_client.get(f"/socket.io/?EIO=4&transport=polling&sid={sid1}")
+        assert g1.status_code == 200
+        packets = g1.get_data(as_text=True).split("\x1e")
+        assert len(packets) == 2
+        assert packets[0].startswith("44/lobby,")
+        payload = json.loads(packets[0][len("44/lobby,") :])
+        assert payload == {
+            "message": "Lobby not found",
+            "data": {"code": "LOBBY_NOT_FOUND"},
+        }
+        assert packets[1] == "1"
+
+        # Immediately cleaned up after the single draining GET poll.
+        assert sid1 not in eio.sockets
+        assert len(eio.sockets) == 0
+        assert len(active_sids) == 0
+
+        # A second GET poll on the drained session is rejected as invalid session.
+        g1_again = http_client.get(f"/socket.io/?EIO=4&transport=polling&sid={sid1}")
+        assert g1_again.status_code == 400
+
+        # 2. Fallback timer cleanup when the client never sends a draining GET poll.
+        monkeypatch.setattr(game_accounts, "POLLING_CLOSE_DRAIN_SECONDS", 0.05)
+
+        r2 = http_client.get("/socket.io/?EIO=4&transport=polling")
+        assert r2.status_code == 200
+        sid2 = json.loads(r2.get_data(as_text=True)[1:])["sid"]
+        assert sid2 in eio.sockets
+
+        p2 = http_client.post(
+            f"/socket.io/?EIO=4&transport=polling&sid={sid2}",
+            data='40/lobby,{"lobby_code":"NOPE"}',
+        )
+        assert p2.status_code == 200
+        assert sid2 in eio.sockets
+
+        deadline = time.monotonic() + 1.5
+        while sid2 in eio.sockets and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        assert sid2 not in eio.sockets
+        assert sid2 not in server.environ
+        assert len(eio.sockets) == 0
+        assert len(active_sids) == 0
+
+        # Capacity is freed once the fallback timer prunes the closing session.
+        r3 = http_client.get("/socket.io/?EIO=4&transport=polling")
+        assert r3.status_code == 200
+        sid3 = json.loads(r3.get_data(as_text=True)[1:])["sid"]
+
+        # 3. WebSocket (sock.upgraded) closes immediately while keeping CONNECT_ERROR + CLOSE queued.
+        sock3 = eio.sockets[sid3]
+        sock3.upgraded = True
+        sock3.receive(
+            eio_packet.Packet(
+                eio_packet.MESSAGE, '0/lobby,{"lobby_code":"NOPE"}'
+            )
+        )
+        assert sock3.closed is True
+        assert sid3 not in eio.sockets
+        assert sid3 not in server.environ
+        ws_packets = [pkt.encode() for pkt in sock3.poll()]
+        assert len(ws_packets) == 2
+        assert ws_packets[0].startswith("44/lobby,")
+        assert json.loads(ws_packets[0][len("44/lobby,") :]) == {
+            "message": "Lobby not found",
+            "data": {"code": "LOBBY_NOT_FOUND"},
+        }
+        assert ws_packets[1] == "1"
+        assert sock3.poll() == []
+        assert logged_exceptions == []
+    finally:
+        for sid in list(eio.sockets):
+            sock = eio.sockets.pop(sid, None)
+            if sock is not None:
+                sock.close(
+                    wait=False,
+                    abort=True,
+                    reason=eio.reason.SERVER_DISCONNECT,
+                )
         if eio.service_task_event is not None:
             eio.shutdown()
         active_sids.clear()

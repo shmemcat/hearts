@@ -11,6 +11,8 @@ import json
 import secrets
 import threading
 import uuid
+from engineio import exceptions as eio_exceptions
+from engineio import packet as eio_packet
 from flask import Blueprint, current_app, g, jsonify, request
 from flask_socketio import emit
 from socketio.exceptions import ConnectionRefusedError
@@ -31,6 +33,7 @@ from hearts_server.time_utils import utcnow
 
 metadata = MetaData()
 _MISSING = object()
+POLLING_CLOSE_DRAIN_SECONDS = 1.5
 receipts = {}
 versions = {}
 for game in ("hearts",):
@@ -590,6 +593,89 @@ def install_socket_dispatch(socketio, app=None):
     eio = server.eio
     eio_pending = [0]
     eio_pending_local = threading.local()
+    closing_lock = threading.Lock()
+    closing_eio_sids = {}
+
+    def _is_closing_eio(eio_sid):
+        with closing_lock:
+            return eio_sid in closing_eio_sids
+
+    def _finalize_closing_eio(eio_sid, sock=None):
+        with closing_lock:
+            was_closing = eio_sid in closing_eio_sids
+            timer = closing_eio_sids.pop(eio_sid, None)
+        if timer is not None:
+            timer.cancel()
+        target_sock = sock if sock is not None else eio.sockets.get(eio_sid)
+        if was_closing and target_sock is not None:
+            target_sock.close(
+                wait=False,
+                abort=True,
+                reason=eio.reason.SERVER_DISCONNECT,
+            )
+        eio.sockets.pop(eio_sid, None)
+        server.environ.pop(eio_sid, None)
+
+    def _wrap_socket_get(eio_sid, sock):
+        if getattr(sock, "_hearts_guarded_get", False):
+            return
+        original_handle_get = sock.handle_get_request
+
+        def guarded_handle_get(req_environ, start_response):
+            connections = [
+                s.strip()
+                for s in req_environ.get("HTTP_CONNECTION", "").lower().split(",")
+            ]
+            transport = req_environ.get("HTTP_UPGRADE", "").lower()
+            is_upgrade = (
+                "upgrade" in connections
+                and transport in sock.upgrade_protocols
+            )
+            if is_upgrade and _is_closing_eio(eio_sid):
+                return eio._bad_request("Session is closing")
+            try:
+                return original_handle_get(req_environ, start_response)
+            finally:
+                if (
+                    not is_upgrade
+                    and not sock.upgrading
+                    and not sock.upgraded
+                    and _is_closing_eio(eio_sid)
+                ):
+                    _finalize_closing_eio(eio_sid, sock)
+
+        sock.handle_get_request = guarded_handle_get
+        sock._hearts_guarded_get = True
+
+    def _schedule_polling_close(eio_sid, sock):
+        if sock.closed:
+            _finalize_closing_eio(eio_sid, sock)
+            return
+        _wrap_socket_get(eio_sid, sock)
+        with closing_lock:
+            if eio_sid in closing_eio_sids:
+                return
+            closing_eio_sids[eio_sid] = None
+        server.environ.pop(eio_sid, None)
+        try:
+            sock.send(eio_packet.Packet(eio_packet.CLOSE))
+        except eio_exceptions.SocketIsClosedError:
+            _finalize_closing_eio(eio_sid, sock)
+            return
+        if sock.closed:
+            _finalize_closing_eio(eio_sid, sock)
+            return
+        timer = threading.Timer(
+            POLLING_CLOSE_DRAIN_SECONDS,
+            _finalize_closing_eio,
+            args=(eio_sid, sock),
+        )
+        timer.daemon = True
+        with closing_lock:
+            if eio_sid not in closing_eio_sids:
+                return
+            closing_eio_sids[eio_sid] = timer
+            timer.start()
 
     def _release_eio_pending():
         if getattr(eio_pending_local, "active", False):
@@ -609,12 +695,53 @@ def install_socket_dispatch(socketio, app=None):
     original_eio_connect = eio._handle_connect
     original_eio_connect_handler = eio.handlers.get("connect")
 
-    if original_eio_connect_handler is not None:
-        def wrapped_eio_connect_handler(sid, environ):
-            _release_eio_pending()
+    def wrapped_eio_connect_handler(sid, environ):
+        _release_eio_pending()
+        sock = eio.sockets.get(sid)
+        if sock is not None:
+            _wrap_socket_get(sid, sock)
+        if original_eio_connect_handler is not None:
             return original_eio_connect_handler(sid, environ)
+        return None
 
-        eio.on("connect", wrapped_eio_connect_handler)
+    eio.on("connect", wrapped_eio_connect_handler)
+
+    original_eio_disconnect_handler = eio.handlers.get("disconnect")
+
+    def wrapped_eio_disconnect_handler(sid, *args):
+        with closing_lock:
+            was_closing = sid in closing_eio_sids
+            timer = closing_eio_sids.pop(sid, None)
+        if timer is not None:
+            timer.cancel()
+        if was_closing:
+            eio.sockets.pop(sid, None)
+        if original_eio_disconnect_handler is not None:
+            return original_eio_disconnect_handler(sid, *args)
+        return None
+
+    eio.on("disconnect", wrapped_eio_disconnect_handler)
+
+    original_eio_shutdown = eio.shutdown
+
+    def wrapped_eio_shutdown():
+        with closing_lock:
+            pending = list(closing_eio_sids.items())
+            closing_eio_sids.clear()
+        for eio_sid, timer in pending:
+            if timer is not None:
+                timer.cancel()
+            sock = eio.sockets.pop(eio_sid, None)
+            if sock is not None:
+                sock.close(
+                    wait=False,
+                    abort=True,
+                    reason=eio.reason.SERVER_DISCONNECT,
+                )
+            server.environ.pop(eio_sid, None)
+        return original_eio_shutdown()
+
+    eio.shutdown = wrapped_eio_shutdown
 
     def bounded_eio_connect(environ, start_response, transport, jsonp_index=None):
         target_app = app or environ.get("flask.app")
@@ -663,6 +790,8 @@ def install_socket_dispatch(socketio, app=None):
     original_sio_connect = server._handle_connect
 
     def guarded_sio_connect(eio_sid, namespace, data):
+        if eio_sid not in server.environ or _is_closing_eio(eio_sid):
+            return
         ns = namespace or "/"
         try:
             return original_sio_connect(eio_sid, namespace, data)
@@ -682,14 +811,18 @@ def install_socket_dispatch(socketio, app=None):
                 )
                 if not has_other_namespace:
                     sock = eio.sockets.get(eio_sid)
-                    if sock is not None:
+                    if sock is None:
+                        server.environ.pop(eio_sid, None)
+                    elif sock.upgraded:
                         sock.close(
                             wait=False,
                             abort=False,
                             reason=eio.reason.SERVER_DISCONNECT,
                         )
                         eio.sockets.pop(eio_sid, None)
-                    server.environ.pop(eio_sid, None)
+                        server.environ.pop(eio_sid, None)
+                    else:
+                        _schedule_polling_close(eio_sid, sock)
 
     server.namespaces = []
     server._handle_connect = guarded_sio_connect
