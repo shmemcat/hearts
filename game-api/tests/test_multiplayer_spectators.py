@@ -1,5 +1,6 @@
 """Tests for live multiplayer spectator tracking, broadcasts, and privacy."""
 
+from dataclasses import replace
 from uuid import uuid4
 
 from hearts_server import multiplayer_socket as mp
@@ -361,5 +362,158 @@ def test_account_deletion_removes_spectator_and_broadcasts_update(
     assert updates[-1]["spectators"] == {"users": [], "guestCount": 0}
 
     alice.disconnect(namespace="/multi")
+    if watcher.is_connected("/multi"):
+        watcher.disconnect(namespace="/multi")
+
+
+def test_game_over_broadcast_omits_spectators_preserving_personalized_you_badge(
+    app, monkeypatch
+):
+    from hearts_server.multiplayer_game_ops import make_game_callbacks
+
+    monkeypatch.setattr(mp, "advance_if_bot_turn", lambda *args: None)
+    add_profile(app, 501, "Alice", icon="cat")
+    add_profile(app, 502, "Bob", icon="dragon")
+    add_profile(app, 503, "Zoe", icon="owl")
+    add_profile(app, 504, "maya", icon="star")
+
+    game_id = f"spec-gameover-{uuid4().hex[:8]}"
+    runner = _make_game(
+        game_id,
+        [
+            SeatConfig("Alice", is_human=True, player_token="tok-a", icon="cat", user_id=501),
+            SeatConfig("Bob", is_human=True, player_token="tok-b", icon="dragon", user_id=502),
+            SeatConfig("Bot 1", is_human=False, icon="robot"),
+            SeatConfig("Bot 2", is_human=False, icon="robot"),
+        ],
+    )
+    socketio = app.extensions["socketio"]
+
+    alice = socketio.test_client(
+        app,
+        namespace="/multi",
+        query_string=f"game_id={game_id}&player_token=tok-a&auth_token=legacy-501",
+    )
+    zoe = socketio.test_client(
+        app,
+        namespace="/multi",
+        query_string=f"game_id={game_id}&auth_token=legacy-503",
+    )
+    maya = socketio.test_client(
+        app,
+        namespace="/multi",
+        query_string=f"game_id={game_id}&auth_token=legacy-504",
+    )
+    for sock in (alice, zoe, maya):
+        sock.get_received("/multi")
+
+    # Direct check: _game_over_broadcast_state omits viewer-specific fields.
+    payload = mp._game_over_broadcast_state(game_id, runner)
+    assert "spectators" not in payload
+    assert "is_host" not in payload
+
+    # End-to-end game-over callback: _emit_state_to_all sends personalized spectators,
+    # and the immediately following room-wide game_over event omits spectators.
+    runner._state = replace(
+        runner.state, game_over=True, winner_index=0, scores=(12, 104, 40, 55)
+    )
+    _, _, on_done = make_game_callbacks(game_id, runner, mp._build_ops(socketio, app))
+    with app.app_context():
+        on_done({"game_over": True})
+
+    zoe_received = zoe.get_received("/multi")
+    zoe_states = [ev["args"][0] for ev in zoe_received if ev["name"] == "state"]
+    zoe_game_overs = [ev["args"][0] for ev in zoe_received if ev["name"] == "game_over"]
+    assert zoe_states
+    assert zoe_states[-1]["spectators"] == {
+        "users": [
+            {"name": "Zoe", "icon": "owl", "you": True},
+            {"name": "maya", "icon": "star", "you": False},
+        ],
+        "guestCount": 0,
+    }
+    assert zoe_game_overs
+    assert "spectators" not in zoe_game_overs[-1]
+    assert "is_host" not in zoe_game_overs[-1]
+
+    for sock in (alice, zoe, maya):
+        sock.disconnect(namespace="/multi")
+
+
+def test_account_deletion_removes_spectator_on_completed_game_and_broadcasts_update(
+    app, client, monkeypatch
+):
+    monkeypatch.setattr(mp, "advance_if_bot_turn", lambda *args: None)
+    add_profile(app, 601, "Alice", icon="cat")
+    add_profile(app, 602, "Bob", icon="dragon")
+    add_profile(app, 603, "Watcher", icon="owl")
+    add_profile(app, 604, "Maya", icon="star")
+
+    game_id = f"spec-del-done-{uuid4().hex[:8]}"
+    runner = _make_game(
+        game_id,
+        [
+            SeatConfig("Alice", is_human=True, player_token="tok-a", icon="cat", user_id=601),
+            SeatConfig("Bob", is_human=True, player_token="tok-b", icon="dragon", user_id=602),
+            SeatConfig("Bot 1", is_human=False, icon="robot"),
+            SeatConfig("Bot 2", is_human=False, icon="robot"),
+        ],
+    )
+    socketio = app.extensions["socketio"]
+
+    alice = socketio.test_client(
+        app,
+        namespace="/multi",
+        query_string=f"game_id={game_id}&player_token=tok-a&auth_token=legacy-601",
+    )
+    watcher = socketio.test_client(
+        app,
+        namespace="/multi",
+        query_string=f"game_id={game_id}&auth_token=legacy-603",
+    )
+    maya = socketio.test_client(
+        app,
+        namespace="/multi",
+        query_string=f"game_id={game_id}&auth_token=legacy-604",
+    )
+
+    # Complete the game so its runner is evicted from mp._runners while viewers stay on results.
+    runner._state = replace(
+        runner.state, game_over=True, winner_index=0, scores=(10, 102, 35, 50)
+    )
+    with app.app_context():
+        mp._on_game_complete(game_id, runner, socketio)
+    assert mp._runners.get(game_id) is None
+
+    alice.get_received("/multi")
+    maya.get_received("/multi")
+
+    resp = client.post(
+        "/_internal/games/v1/hearts/delete-user",
+        json={"user_id": 603, "request_id": uuid4().hex},
+        headers={
+            "Authorization": f"Bearer {CALLBACK_KEY}",
+            "X-Cards-Service": "accounts",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.get_json()["deleted"] is True
+
+    alice_updates = _events(alice, "spectators_updated")
+    assert alice_updates
+    assert alice_updates[-1]["spectators"] == {
+        "users": [{"name": "Maya", "icon": "star", "you": False}],
+        "guestCount": 0,
+    }
+
+    maya_updates = _events(maya, "spectators_updated")
+    assert maya_updates
+    assert maya_updates[-1]["spectators"] == {
+        "users": [{"name": "Maya", "icon": "star", "you": True}],
+        "guestCount": 0,
+    }
+
+    for sock in (alice, maya):
+        sock.disconnect(namespace="/multi")
     if watcher.is_connected("/multi"):
         watcher.disconnect(namespace="/multi")

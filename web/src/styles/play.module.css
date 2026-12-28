@@ -337,16 +337,28 @@
    justify-content: center;
 }
 
+@media only screen and (min-width: 769px) and (max-width: 1085px) {
+   .topBar {
+      position: relative;
+      top: auto;
+      right: auto;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+   }
+}
+
 @media only screen and (min-width: 769px) and (max-height: 830px) {
    .gameTable {
-      max-height: clamp(325px, calc(-45px + 57dvh), 440px);
+      max-height: clamp(336px, calc(65px + 45.2dvh), 440px);
+      min-height: clamp(336px, calc(65px + 45.2dvh), 420px);
       margin-bottom: clamp(6px, calc(-24px + 4.8dvh), 24px);
       gap: clamp(4px, calc(-6px + 1.6dvh), 10px);
    }
 
    .tableCenter {
-      width: clamp(114px, calc(60px + 8.5dvh), 140px);
-      height: clamp(74px, calc(16px + 9dvh), 100px);
+      width: clamp(114px, calc(46px + 11.3dvh), 140px);
+      height: clamp(62px, calc(-37px + 16.5dvh), 100px);
    }
 }
 

@@ -1670,3 +1670,59 @@ it("never renders SpectatorsBox on mobile even when spectators are watching", ()
       screen.queryByRole("button", { name: /spectator/i })
    ).not.toBeInTheDocument();
 });
+
+it("preserves personalized spectator you badge and sort order when room-wide game_over omits spectators", () => {
+   start({
+      my_seat: null,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      spectators: {
+         users: [
+            { name: "Zoe", icon: "owl", you: true },
+            { name: "maya", icon: "star", you: false },
+         ],
+         guestCount: 0,
+      },
+   });
+
+   emitState({
+      game_over: true,
+      winner_index: 0,
+      my_seat: null,
+      my_hand: [],
+      human_hand: [],
+      legal_plays: [],
+      spectators: {
+         users: [
+            { name: "Zoe", icon: "owl", you: true },
+            { name: "maya", icon: "star", you: false },
+         ],
+         guestCount: 0,
+      },
+   });
+
+   // Room-wide game_over broadcast omits `spectators`, preserving the personalized list.
+   act(() =>
+      mocks.gameOver?.(
+         createMockGameState({
+            game_over: true,
+            winner_index: 0,
+            my_seat: null,
+            my_hand: [],
+            human_hand: [],
+         })
+      )
+   );
+
+   fireEvent.click(
+      screen.getByRole("button", { name: "2 spectators watching" })
+   );
+   const dialog = screen.getByRole("dialog", { name: "Spectators" });
+   const items = dialog.querySelectorAll("li");
+   expect(items).toHaveLength(2);
+   expect(items[0]).toHaveTextContent("Zoe");
+   expect(items[0]).toHaveTextContent("you");
+   expect(items[1]).toHaveTextContent("maya");
+   expect(items[1]).not.toHaveTextContent("you");
+});

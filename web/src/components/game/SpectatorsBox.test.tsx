@@ -107,7 +107,7 @@ describe("SpectatorsBox", () => {
       expect(dialog.textContent?.toLowerCase()).not.toContain("signed out");
    });
 
-   it("closes the popover on outside click and on Escape", () => {
+   it("closes the popover on outside pointerdown and on Escape", () => {
       render(
          <div>
             <div data-testid="outside">Outside</div>
@@ -124,12 +124,19 @@ describe("SpectatorsBox", () => {
          name: "1 spectator watching",
       });
 
-      // Open then close via outside mousedown.
+      // Open; pointerdown inside the popover keeps it open.
       fireEvent.click(trigger);
+      const dialog = screen.getByRole("dialog", { name: "Spectators" });
+      expect(dialog).toBeInTheDocument();
+      fireEvent.pointerDown(dialog);
       expect(
          screen.getByRole("dialog", { name: "Spectators" })
       ).toBeInTheDocument();
-      fireEvent.mouseDown(screen.getByTestId("outside"));
+
+      // Outside pointerdown (including touch pointer events) dismisses the popover.
+      fireEvent.pointerDown(screen.getByTestId("outside"), {
+         pointerType: "touch",
+      });
       expect(
          screen.queryByRole("dialog", { name: "Spectators" })
       ).not.toBeInTheDocument();

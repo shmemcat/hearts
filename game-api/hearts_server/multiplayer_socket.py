@@ -632,15 +632,12 @@ def _on_game_complete(game_id: str, runner: MultiplayerRunner, socketio) -> None
 def _game_over_broadcast_state(
     game_id: str, runner: MultiplayerRunner
 ) -> Dict[str, Any]:
-    """Build room-wide game_over state with host markers without stamping is_host=False."""
+    """Build room-wide game_over state with host markers without viewer-specific fields."""
     host_seat = _host_seat_index(game_id, runner)
     state = runner.get_state_for_spectator()
     for i, player in enumerate(state.get("players", [])):
         player["host"] = host_seat is not None and i == host_seat
     state["host_seat"] = host_seat
-    state["spectators"] = _build_spectators_payload(
-        game_id, runner, viewer_user_id=None
-    )
     return state
 
 

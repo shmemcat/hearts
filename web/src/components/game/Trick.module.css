@@ -33,13 +33,6 @@
    background: transparent;
 }
 
-@media only screen and (min-width: 769px) and (max-height: 830px) {
-   .trickSlotEmpty {
-      width: var(--hearts-play-card-w, 72px);
-      height: var(--hearts-play-card-h, 101px);
-   }
-}
-
 /* Trick display — table layout (slots around center) */
 
 .trickTable {
@@ -167,6 +160,17 @@
    }
    to {
       opacity: 0.5;
+   }
+}
+
+/* ── Short desktop: scale trick slots and center icon ─── */
+@media only screen and (min-width: 769px) and (max-height: 830px) {
+   .trickSlotEmpty {
+      width: var(--hearts-play-card-w, 72px);
+      height: var(--hearts-play-card-h, 101px);
+   }
+   .trickTableCenterIcon {
+      font-size: clamp(1.5rem, calc(0.2rem + 2.15dvh), 2rem);
    }
 }
 

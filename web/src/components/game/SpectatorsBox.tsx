@@ -43,7 +43,7 @@ export const SpectatorsBox: React.FC<SpectatorsBoxProps> = ({ spectators }) => {
    useEffect(() => {
       if (!open) return;
 
-      const handleMouseDown = (event: MouseEvent) => {
+      const handlePointerDown = (event: PointerEvent) => {
          if (
             containerRef.current &&
             !containerRef.current.contains(event.target as Node)
@@ -58,10 +58,10 @@ export const SpectatorsBox: React.FC<SpectatorsBoxProps> = ({ spectators }) => {
          }
       };
 
-      document.addEventListener("mousedown", handleMouseDown);
+      document.addEventListener("pointerdown", handlePointerDown);
       document.addEventListener("keydown", handleKeyDown);
       return () => {
-         document.removeEventListener("mousedown", handleMouseDown);
+         document.removeEventListener("pointerdown", handlePointerDown);
          document.removeEventListener("keydown", handleKeyDown);
       };
    }, [open]);

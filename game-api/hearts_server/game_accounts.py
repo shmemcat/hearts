@@ -441,7 +441,7 @@ def register_private_game_api(app):
 
                         for spec_game_id in cleaned_spec_games:
                             runner = mp._runners.get(spec_game_id)
-                            if runner is not None and not runner.terminated:
+                            if runner is None or not runner.terminated:
                                 mp._emit_spectators_to_all(
                                     spec_game_id, runner, app.extensions["socketio"]
                                 )
