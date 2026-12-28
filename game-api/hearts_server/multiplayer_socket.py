@@ -12,7 +12,7 @@ import logging
 import json
 from typing import Any, Dict, Optional, Set, Tuple
 
-from flask import current_app, request
+from flask import current_app, g, request
 from flask_socketio import emit, join_room
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,16 @@ def _get_user_from_query_token():
     """Compatibility for existing multiplayer clients; apply normal JWT revocation."""
     token = (request.args.get("auth_token") or "").strip()
     return get_user_from_token(token) if token else None
+
+
+def _resolve_socket_user():
+    """Read already-primed account identity without issuing RPCs under game_lock()."""
+    if g.get("cards_account_event_primed"):
+        return g.get("current_user")
+    user = get_current_user()
+    if user is None:
+        user = _get_user_from_query_token()
+    return user
 
 
 # game_id -> MultiplayerRunner
@@ -220,6 +230,78 @@ def _host_seat_index(game_id: str, runner: MultiplayerRunner) -> Optional[int]:
     return None
 
 
+def _viewer_user_id_for_sid(
+    game_id: str, runner: Optional[MultiplayerRunner], info: Dict[str, Any]
+) -> Optional[int]:
+    if info.get("spectator"):
+        return info.get("user_id")
+    seat_idx = info.get("seat_index")
+    if seat_idx is None:
+        return None
+    if runner is not None and 0 <= seat_idx < len(runner.seats):
+        uid = runner.seats[seat_idx].user_id
+        if uid is not None:
+            return uid
+    return _game_auth.get(game_id, {}).get(seat_idx)
+
+
+def _build_spectators_payload(
+    game_id: str,
+    runner: Optional[MultiplayerRunner],
+    viewer_user_id: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Build sanitized spectator list for a viewer without leaking user_ids."""
+    active_seat_uids: Set[int] = set()
+    if runner is not None:
+        auth_map = _game_auth.get(game_id, {})
+        for i, seat in enumerate(runner.seats):
+            if runner.is_active_human(i):
+                uid = seat.user_id or auth_map.get(i)
+                if uid is not None:
+                    active_seat_uids.add(uid)
+
+    signed_in_by_uid: Dict[int, Dict[str, Any]] = {}
+    guest_count = 0
+    for sid in list(_spectator_sids.get(game_id, set())):
+        info = _sid_to_game.get(sid)
+        if not info or info.get("game_id") != game_id or not info.get("spectator"):
+            continue
+        uid = info.get("user_id")
+        if uid is not None:
+            if uid in active_seat_uids:
+                continue
+            if uid not in signed_in_by_uid:
+                signed_in_by_uid[uid] = {
+                    "name": info.get("username") or "Player",
+                    "icon": info.get("profile_icon") or "user",
+                    "you": viewer_user_id is not None and uid == viewer_user_id,
+                }
+        else:
+            guest_count += 1
+
+    users = sorted(
+        signed_in_by_uid.values(),
+        key=lambda u: (not u["you"], u["name"].lower(), u["name"]),
+    )
+    return {"users": users, "guestCount": guest_count}
+
+
+def _emit_spectators_to_all(
+    game_id: str, runner: Optional[MultiplayerRunner], socketio
+) -> None:
+    """Broadcast personalized spectator summaries to every connected socket in game_id."""
+    for sid, info in list(_sid_to_game.items()):
+        if info.get("game_id") != game_id:
+            continue
+        viewer_uid = _viewer_user_id_for_sid(game_id, runner, info)
+        socketio.emit(
+            "spectators_updated",
+            {"spectators": _build_spectators_payload(game_id, runner, viewer_uid)},
+            room=sid,
+            namespace="/multi",
+        )
+
+
 def _attach_host_metadata(
     state: Dict[str, Any], host_seat: Optional[int], seat_index: Optional[int]
 ) -> Dict[str, Any]:
@@ -241,22 +323,33 @@ def _emit_state_to_all(game_id: str, runner: MultiplayerRunner, socketio) -> Non
             continue
         seat = info.get("seat_index")
         if seat is not None:
+            viewer_uid = _viewer_user_id_for_sid(game_id, runner, info)
+            payload = _attach_host_metadata(
+                runner.get_state_for_player(seat), host_seat, seat
+            )
+            payload["spectators"] = _build_spectators_payload(
+                game_id, runner, viewer_uid
+            )
             socketio.emit(
                 "state",
-                _attach_host_metadata(
-                    runner.get_state_for_player(seat), host_seat, seat
-                ),
+                payload,
                 to=sid,
                 namespace="/multi",
             )
 
     spectators = _spectator_sids.get(game_id, set())
     if spectators:
-        spec_state = _attach_host_metadata(
+        base_spec_state = _attach_host_metadata(
             runner.get_state_for_spectator(), host_seat, None
         )
         for sid in list(spectators):
-            socketio.emit("state", spec_state, to=sid, namespace="/multi")
+            info = _sid_to_game.get(sid) or {}
+            viewer_uid = info.get("user_id")
+            spec_payload = {
+                **base_spec_state,
+                "spectators": _build_spectators_payload(game_id, runner, viewer_uid),
+            }
+            socketio.emit("state", spec_payload, to=sid, namespace="/multi")
 
 
 def _on_game_complete(game_id: str, runner: MultiplayerRunner, socketio) -> None:
@@ -545,6 +638,9 @@ def _game_over_broadcast_state(
     for i, player in enumerate(state.get("players", [])):
         player["host"] = host_seat is not None and i == host_seat
     state["host_seat"] = host_seat
+    state["spectators"] = _build_spectators_payload(
+        game_id, runner, viewer_user_id=None
+    )
     return state
 
 
@@ -598,6 +694,10 @@ def concede_multiplayer_by_token(
     if timer is not None:
         timer.cancel()
 
+    original_uid = seat.user_id or _game_auth.get(game_id, {}).get(seat_idx)
+    original_name = seat.name
+    original_icon = seat.icon or "user"
+
     try:
         result = runner.concede_player(seat_idx)
     except ValueError:
@@ -617,7 +717,13 @@ def concede_multiplayer_by_token(
     # Move to spectator if connected
     sid = _token_to_sid.pop(player_token, None)
     if sid:
-        _sid_to_game[sid] = {"game_id": game_id, "spectator": True}
+        _sid_to_game[sid] = {
+            "game_id": game_id,
+            "spectator": True,
+            "user_id": original_uid,
+            "username": original_name if original_uid is not None else None,
+            "profile_icon": original_icon if original_uid is not None else None,
+        }
         specs = _spectator_sids.setdefault(game_id, set())
         specs.add(sid)
 
@@ -626,6 +732,7 @@ def concede_multiplayer_by_token(
         _on_game_complete(game_id, runner, socketio)
     else:
         _emit_state_to_all(game_id, runner, socketio)
+        _emit_spectators_to_all(game_id, runner, socketio)
         _save_to_db(game_id, runner)
 
         advance_if_bot_turn(game_id, runner, _build_ops(socketio, app))
@@ -747,9 +854,7 @@ def register_multiplayer_socket(socketio):
                 seat_idx = _find_seat_by_token(runner, player_token)
                 if seat_idx is not None:
                     # Resolve accounts before replacing reconnect bookkeeping.
-                    user = get_current_user()
-                    if user is None:
-                        user = _get_user_from_query_token()
+                    user = _resolve_socket_user()
                     expected = (
                         runner.seats[seat_idx].user_id
                         or _game_auth.get(game_id, {}).get(seat_idx)
@@ -794,27 +899,50 @@ def register_multiplayer_socket(socketio):
                     _cancel_all_idle_timers(game_id)
 
                     host_seat = _host_seat_index(game_id, runner)
+                    viewer_uid = user.id if user else expected
+                    state_payload = _attach_host_metadata(
+                        runner.get_state_for_player(seat_idx), host_seat, seat_idx
+                    )
+                    state_payload["spectators"] = _build_spectators_payload(
+                        game_id, runner, viewer_uid
+                    )
                     emit(
                         "state",
-                        _attach_host_metadata(
-                            runner.get_state_for_player(seat_idx), host_seat, seat_idx
-                        ),
+                        state_payload,
                         namespace="/multi",
                     )
+                    if viewer_uid is not None and any(
+                        (_sid_to_game.get(spec_sid) or {}).get("user_id") == viewer_uid
+                        for spec_sid in _spectator_sids.get(game_id, set())
+                    ):
+                        _emit_spectators_to_all(game_id, runner, socketio)
                     return
 
+            user = _resolve_socket_user()
             join_room(_room(game_id))
-            _sid_to_game[request.sid] = {"game_id": game_id, "spectator": True}
+            _sid_to_game[request.sid] = {
+                "game_id": game_id,
+                "spectator": True,
+                "user_id": user.id if user else None,
+                "username": user.username if user else None,
+                "profile_icon": (user.profile_icon or "user") if user else None,
+            }
             specs = _spectator_sids.setdefault(game_id, set())
             specs.add(request.sid)
             host_seat = _host_seat_index(game_id, runner)
+            viewer_uid = user.id if user else None
+            spec_state = _attach_host_metadata(
+                runner.get_state_for_spectator(), host_seat, None
+            )
+            spec_state["spectators"] = _build_spectators_payload(
+                game_id, runner, viewer_uid
+            )
             emit(
                 "state",
-                _attach_host_metadata(
-                    runner.get_state_for_spectator(), host_seat, None
-                ),
+                spec_state,
                 namespace="/multi",
             )
+            _emit_spectators_to_all(game_id, runner, socketio)
         except AccountsUnavailable:
             raise
         except Exception:
@@ -834,30 +962,43 @@ def register_multiplayer_socket(socketio):
             _on_game_complete(game_id, runner, socketio)
             return
         host_seat = _host_seat_index(game_id, runner)
+        viewer_uid = _viewer_user_id_for_sid(game_id, runner, info)
         if info.get("spectator"):
+            payload = _attach_host_metadata(
+                runner.get_state_for_spectator(), host_seat, None
+            )
+            payload["spectators"] = _build_spectators_payload(
+                game_id, runner, viewer_uid
+            )
             emit(
                 "state",
-                _attach_host_metadata(
-                    runner.get_state_for_spectator(), host_seat, None
-                ),
+                payload,
                 namespace="/multi",
             )
         else:
             seat = info.get("seat_index")
             if seat is not None and runner.is_active_human(seat):
+                payload = _attach_host_metadata(
+                    runner.get_state_for_player(seat), host_seat, seat
+                )
+                payload["spectators"] = _build_spectators_payload(
+                    game_id, runner, viewer_uid
+                )
                 emit(
                     "state",
-                    _attach_host_metadata(
-                        runner.get_state_for_player(seat), host_seat, seat
-                    ),
+                    payload,
                     namespace="/multi",
                 )
             else:
+                payload = _attach_host_metadata(
+                    runner.get_state_for_spectator(), host_seat, None
+                )
+                payload["spectators"] = _build_spectators_payload(
+                    game_id, runner, viewer_uid
+                )
                 emit(
                     "state",
-                    _attach_host_metadata(
-                        runner.get_state_for_spectator(), host_seat, None
-                    ),
+                    payload,
                     namespace="/multi",
                 )
 
@@ -887,6 +1028,9 @@ def register_multiplayer_socket(socketio):
         if info.get("spectator"):
             specs = _spectator_sids.get(game_id, set())
             specs.discard(request.sid)
+            if not specs:
+                _spectator_sids.pop(game_id, None)
+            _emit_spectators_to_all(game_id, _get_runner(game_id), socketio)
             return
 
         seat_idx = info.get("seat_index")
@@ -1012,7 +1156,11 @@ def register_multiplayer_socket(socketio):
             return {"status": "error"}
 
         _cancel_idle_timer(game_id, seat_idx)
-        token = runner.seats[seat_idx].player_token
+        seat = runner.seats[seat_idx]
+        token = seat.player_token
+        original_uid = seat.user_id or _game_auth.get(game_id, {}).get(seat_idx)
+        original_name = seat.name
+        original_icon = seat.icon or "user"
         if token:
             timer = _disconnect_timers.pop(token, None)
             if timer is not None:
@@ -1036,7 +1184,13 @@ def register_multiplayer_socket(socketio):
         )
 
         # Move this player to spectator
-        _sid_to_game[request.sid] = {"game_id": game_id, "spectator": True}
+        _sid_to_game[request.sid] = {
+            "game_id": game_id,
+            "spectator": True,
+            "user_id": original_uid,
+            "username": original_name if original_uid is not None else None,
+            "profile_icon": original_icon if original_uid is not None else None,
+        }
         specs = _spectator_sids.setdefault(game_id, set())
         specs.add(request.sid)
         if token:
@@ -1048,6 +1202,7 @@ def register_multiplayer_socket(socketio):
         else:
             app = current_app._get_current_object()
             _emit_state_to_all(game_id, runner, socketio)
+            _emit_spectators_to_all(game_id, runner, socketio)
             _save_to_db(game_id, runner)
 
             advance_if_bot_turn(game_id, runner, _build_ops(socketio, app))

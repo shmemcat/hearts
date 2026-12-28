@@ -42,6 +42,18 @@
    background: transparent;
 }
 
+@media only screen and (min-width: 769px) and (max-height: 830px) {
+   .hand {
+      margin-top: clamp(6px, calc(-10px + 2.5dvh), 16px);
+      padding: 0 8px clamp(16px, calc(-10px + 4dvh), 24px);
+   }
+   .handSlotEmpty {
+      width: var(--hearts-play-card-w, 72px);
+      min-width: var(--hearts-play-card-w, 72px);
+      height: var(--hearts-play-card-h, 100px);
+   }
+}
+
 /* Stack the empty hand slot behind the fanned cards */
 .handStack {
    display: grid;

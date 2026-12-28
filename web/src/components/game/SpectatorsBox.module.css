@@ -1,0 +1,159 @@
+/* Quiet counter button + popover for multiplayer spectators (desktop only) */
+
+.wrapper {
+   position: relative;
+   display: inline-flex;
+   align-items: center;
+}
+
+.trigger {
+   height: 26px;
+   padding: 0 10px;
+   display: inline-flex;
+   align-items: center;
+   gap: 5px;
+   border: 1px solid var(--infopillborder);
+   border-radius: 14px;
+   background: var(--infopillbg);
+   color: var(--infopilltext);
+   font-family: inherit;
+   font-size: 0.78rem;
+   font-weight: 600;
+   letter-spacing: 0.5px;
+   line-height: 1;
+   cursor: pointer;
+   backdrop-filter: blur(6px);
+   -webkit-backdrop-filter: blur(6px);
+}
+
+.trigger:hover,
+.triggerOpen {
+   border-color: var(--hoverpink);
+   background: var(--contentbox);
+}
+
+.trigger:focus-visible {
+   outline: 2px solid var(--header);
+   outline-offset: 2px;
+}
+
+.triggerIcon {
+   width: 14px;
+   height: 14px;
+   flex-shrink: 0;
+   display: block;
+}
+
+.triggerName {
+   max-width: 112px;
+   overflow: hidden;
+   text-overflow: ellipsis;
+   white-space: nowrap;
+}
+
+.triggerCount {
+   font-variant-numeric: tabular-nums;
+}
+
+.popover {
+   position: absolute;
+   top: calc(100% + 8px);
+   right: 0;
+   z-index: 30;
+   min-width: 196px;
+   max-width: 248px;
+   padding: 10px 12px;
+   border: 1px solid var(--infopillborder);
+   border-radius: 12px;
+   background: var(--contentbox);
+   color: var(--text);
+   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+   letter-spacing: 0.4px;
+   animation: spectatorPopoverIn 0.14s ease-out;
+}
+
+.header {
+   display: flex;
+   align-items: center;
+   gap: 6px;
+   padding-bottom: 8px;
+   margin-bottom: 6px;
+   border-bottom: 1px solid var(--roundsummarydividers);
+   font-size: 0.8rem;
+   font-weight: 700;
+   color: var(--header);
+}
+
+.headerIcon {
+   width: 14px;
+   height: 14px;
+   flex-shrink: 0;
+   display: block;
+}
+
+.list {
+   list-style: none;
+   margin: 0;
+   padding: 0;
+   display: flex;
+   flex-direction: column;
+   gap: 6px;
+   max-height: 220px;
+   overflow-y: auto;
+}
+
+.row {
+   display: flex;
+   align-items: center;
+   gap: 8px;
+   font-size: 0.85rem;
+   line-height: 1.25;
+   color: var(--text);
+}
+
+.guestRow {
+   opacity: 0.72;
+}
+
+.iconWrap {
+   width: 16px;
+   height: 16px;
+   display: inline-flex;
+   align-items: center;
+   justify-content: center;
+   flex-shrink: 0;
+   font-size: 0.8rem;
+   color: var(--infopilltext);
+}
+
+.name {
+   min-width: 0;
+   flex: 1;
+   overflow: hidden;
+   text-overflow: ellipsis;
+   white-space: nowrap;
+}
+
+.youBadge {
+   flex-shrink: 0;
+   padding: 1px 6px;
+   border-radius: 999px;
+   border: 1px solid var(--infopillborder);
+   background: var(--infopillbg);
+   color: var(--infopilltext);
+   font-size: 0.68rem;
+   font-weight: 700;
+   letter-spacing: 0.5px;
+   text-transform: lowercase;
+}
+
+@keyframes spectatorPopoverIn {
+   from {
+      opacity: 0;
+      transform: translateY(-4px);
+   }
+   to {
+      opacity: 1;
+      transform: translateY(0);
+   }
+}

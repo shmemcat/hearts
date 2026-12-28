@@ -18,6 +18,19 @@
    grid-area: seatTop;
    margin-bottom: 40px;
 }
+
+@media only screen and (min-width: 769px) and (max-height: 830px) {
+   .gameTableSeatBottom {
+      margin-top: clamp(18px, calc(-28px + 7.2dvh), 40px);
+   }
+   .gameTableSeatTop {
+      margin-bottom: clamp(18px, calc(-28px + 7.2dvh), 40px);
+   }
+   .gameTableSeat {
+      padding: clamp(3px, calc(-2px + 0.8dvh), 6px) 10px;
+      gap: 2px;
+   }
+}
 .gameTableSeatLeft {
    grid-area: seatLeft;
    justify-self: end;

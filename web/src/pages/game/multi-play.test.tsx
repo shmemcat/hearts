@@ -3,7 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { HelmetProvider } from "react-helmet-async";
 import { vi } from "vitest";
 import MultiPlayPage from "./multi-play";
-import type { GameState, PlayEvent } from "@/types/game";
+import type { GameState, PlayEvent, SpectatorSummary } from "@/types/game";
 import type { GameStartedEvent } from "@/types/lobby";
 import { createMockGameState } from "@/test/helpers";
 import {
@@ -30,7 +30,11 @@ const mocks = vi.hoisted(() => ({
    gameOver: null as ((data: GameState) => void) | null,
    error: null as ((msg: string) => void) | null,
    hostChanged: null as ((data: { host_seat: number | null }) => void) | null,
+   spectatorsUpdated: null as
+      | ((data: { spectators: SpectatorSummary }) => void)
+      | null,
    disconnected: null as (() => void) | null,
+   isMobile: false,
    auth: {
       token: null as string | null,
       user: null as { id: string; email: string } | null,
@@ -95,6 +99,10 @@ vi.mock("@/lib/multiplayerSocket", () => ({
       mocks.hostChanged = cb;
       return vi.fn();
    },
+   onSpectatorsUpdated: (cb: typeof mocks.spectatorsUpdated) => {
+      mocks.spectatorsUpdated = cb;
+      return vi.fn();
+   },
    onDisconnect: (cb: typeof mocks.disconnected) => {
       mocks.disconnected = cb;
       return vi.fn();
@@ -115,7 +123,7 @@ vi.mock("@/context/SoundContext", () => ({
 vi.mock("@/context/ToastContext", () => ({
    useToast: () => ({ addToast: vi.fn() }),
 }));
-vi.mock("@/hooks/useIsMobile", () => ({ useIsMobile: () => false }));
+vi.mock("@/hooks/useIsMobile", () => ({ useIsMobile: () => mocks.isMobile }));
 vi.mock("@/components/Navbar", () => ({ triggerLogoFadeOut: vi.fn() }));
 vi.mock("@/components/ui", () => ({
    PageLayout: ({ children }: { children: React.ReactNode }) => (
@@ -224,6 +232,8 @@ beforeEach(() => {
       newly_unlocked: [],
    });
    mocks.playerConceded = null;
+   mocks.spectatorsUpdated = null;
+   mocks.isMobile = false;
    localStorage.clear();
    localStorage.setItem("hearts_mp_token_first", "player-token");
    localStorage.setItem("hearts_mp_seat_first", "1");
@@ -1612,4 +1622,51 @@ it("persists LOBBY_TOKEN_KEY for a guest even when state(game_over) runs cleanup
    expect(
       screen.getByRole("button", { name: "Play Again" })
    ).toBeInTheDocument();
+});
+
+it("renders SpectatorsBox on desktop, updates live on spectators_updated, and hides it on mobile", () => {
+   start({
+      spectators: {
+         users: [{ name: "Watcher", icon: "owl", you: false }],
+         guestCount: 0,
+      },
+   });
+
+   expect(
+      screen.getByRole("button", { name: "1 spectator watching" })
+   ).toHaveTextContent("1");
+
+   act(() =>
+      mocks.spectatorsUpdated?.({
+         spectators: {
+            users: [{ name: "Watcher", icon: "owl", you: false }],
+            guestCount: 2,
+         },
+      })
+   );
+   expect(
+      screen.getByRole("button", { name: "3 spectators watching" })
+   ).toHaveTextContent("3");
+
+   act(() =>
+      mocks.spectatorsUpdated?.({
+         spectators: { users: [], guestCount: 0 },
+      })
+   );
+   expect(
+      screen.queryByRole("button", { name: /spectator/i })
+   ).not.toBeInTheDocument();
+});
+
+it("never renders SpectatorsBox on mobile even when spectators are watching", () => {
+   mocks.isMobile = true;
+   start({
+      spectators: {
+         users: [{ name: "Watcher", icon: "owl", you: false }],
+         guestCount: 1,
+      },
+   });
+   expect(
+      screen.queryByRole("button", { name: /spectator/i })
+   ).not.toBeInTheDocument();
 });

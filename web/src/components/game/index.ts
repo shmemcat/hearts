@@ -11,4 +11,5 @@ export { MobileGameTable } from "./MobileGameTable";
 export { PhaseHint } from "./PhaseHint";
 export { RoundSummaryOverlay } from "./RoundSummaryOverlay";
 export { ShootTheMoonOverlay } from "./ShootTheMoonOverlay";
+export { SpectatorsBox } from "./SpectatorsBox";
 export { Trick } from "./Trick";

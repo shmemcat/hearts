@@ -19,6 +19,17 @@ export type CurrentTrickSlot = {
    card: string;
 } | null;
 
+export type SpectatorUser = {
+   name: string;
+   icon: string;
+   you?: boolean;
+};
+
+export type SpectatorSummary = {
+   users: SpectatorUser[];
+   guestCount: number;
+};
+
 /** Response from GET /games/:id and from POST pass / POST play */
 export type GameState = {
    phase: GamePhase;
@@ -45,6 +56,8 @@ export type GameState = {
    is_host?: boolean;
    /** Multiplayer-only: whether the pass has been submitted */
    pass_submitted?: boolean;
+   /** Multiplayer-only: live spectator summary */
+   spectators?: SpectatorSummary;
    /** Whether a round just ended (used by WS state events) */
    round_just_ended?: boolean;
 };

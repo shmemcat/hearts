@@ -262,6 +262,7 @@ def _cleanup_hearts(user_id):
                     cleaned_lobbies = set()
                     g.hearts_cleaned_lobbies = cleaned_lobbies
                 cleaned_lobbies.add(value.code)
+    cleaned_spectator_games = set()
     for key, uid in list(identities.items()):
         if uid == user_id:
             ns, sid = key
@@ -269,14 +270,38 @@ def _cleanup_hearts(user_id):
             if ns == "/lobby":
                 lobby_socket._sid_to_lobby.pop(sid, None)
             elif ns == "/multi":
-                mp._sid_to_game.pop(sid, None)
-                for specs in mp._spectator_sids.values():
-                    specs.discard(sid)
+                info = mp._sid_to_game.pop(sid, None)
+                for gid, specs in list(mp._spectator_sids.items()):
+                    if sid in specs:
+                        specs.discard(sid)
+                        if not specs:
+                            mp._spectator_sids.pop(gid, None)
+                if info and info.get("spectator") and info.get("game_id"):
+                    cleaned_spectator_games.add(info["game_id"])
             elif ns == "/game":
                 game_socket._sid_to_game_id.pop(sid, None)
                 game_socket._sid_to_icon.pop(sid, None)
             _release_active_socket(ns, sid)
             socketio.server.disconnect(sid, namespace=ns)
+    for sid, info in list(mp._sid_to_game.items()):
+        if info.get("spectator") and info.get("user_id") == user_id:
+            mp._sid_to_game.pop(sid, None)
+            gid = info.get("game_id")
+            if gid:
+                specs = mp._spectator_sids.get(gid)
+                if specs:
+                    specs.discard(sid)
+                    if not specs:
+                        mp._spectator_sids.pop(gid, None)
+                cleaned_spectator_games.add(gid)
+            _release_active_socket("/multi", sid)
+            socketio.server.disconnect(sid, namespace="/multi")
+    if cleaned_spectator_games:
+        existing_spec_games = g.get("hearts_cleaned_spectator_games")
+        if existing_spec_games is None:
+            g.hearts_cleaned_spectator_games = set(cleaned_spectator_games)
+        else:
+            existing_spec_games.update(cleaned_spectator_games)
     for key in list(_recorded_games):
         if str(key).startswith(str(user_id) + ":"):
             _recorded_games.discard(key)
@@ -410,6 +435,16 @@ def register_private_game_api(app):
                         app.extensions["socketio"].start_background_task(
                             resume_cleaned_games, app, changed
                         )
+                    cleaned_spec_games = g.pop("hearts_cleaned_spectator_games", set())
+                    if cleaned_spec_games:
+                        from hearts_server import multiplayer_socket as mp
+
+                        for spec_game_id in cleaned_spec_games:
+                            runner = mp._runners.get(spec_game_id)
+                            if runner is not None and not runner.terminated:
+                                mp._emit_spectators_to_all(
+                                    spec_game_id, runner, app.extensions["socketio"]
+                                )
                 except (SQLAlchemyError, ValueError, KeyError, TypeError):
                     db.session.rollback()
                     return (jsonify(error="Cleanup will retry"), 503)
@@ -530,6 +565,8 @@ def _prime_identity(auth=None):
     g.cards_account_event_primed = True
     if user:
         g.current_user = user
+    else:
+        g.pop("current_user", None)
     return user
 
 
@@ -585,6 +622,7 @@ def install_remote_runtime(app):
         g.pop("cards_account_event_primed", None)
         g.pop("cards_remote_accounts", None)
         g.pop("hearts_cleaned_games", None)
+        g.pop("hearts_cleaned_spectator_games", None)
         g.pop("hearts_cleaned_lobbies", None)
 
 
@@ -964,6 +1002,7 @@ def install_socket_dispatch(socketio, app=None):
                             }
                         }
                         g.cards_account_event_primed = True
+                        g.pop("current_user", None)
                     user = (
                         None
                         if known_guest
@@ -1046,6 +1085,7 @@ def install_socket_dispatch(socketio, app=None):
                     g.pop("cards_account_event_primed", None)
                     g.pop("cards_remote_accounts", None)
                     g.pop("cards_game_icon", None)
+                    g.pop("current_user", None)
 
             return decorate(wrapped)
 

@@ -50,6 +50,20 @@
    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
 }
 
+@media only screen and (min-width: 769px) and (max-height: 830px) {
+   .card {
+      width: var(--hearts-play-card-w, 72px);
+      min-width: var(--hearts-play-card-w, 72px);
+      height: var(--hearts-play-card-h, 100px);
+      font-size: clamp(1.05rem, calc(0.45rem + 0.95dvh), 1.25rem);
+   }
+   .cardMedium {
+      width: var(--hearts-play-card-w, 72px);
+      min-width: var(--hearts-play-card-w, 72px);
+      height: var(--hearts-play-card-h, 101px);
+   }
+}
+
 .cardSmall {
    --card-radius: 4px;
    width: 36px;

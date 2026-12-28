@@ -18,6 +18,7 @@ import {
    PhaseHint,
    RoundSummaryOverlay,
    ShootTheMoonOverlay,
+   SpectatorsBox,
    Trick,
    PlayerIcon,
 } from "@/components/game";
@@ -43,11 +44,17 @@ import {
    onAchievementsUnlocked as onMultiAchievementsUnlocked,
    onPlayAgainStarted as onMultiPlayAgainStarted,
    onHostChanged as onMultiHostChanged,
+   onSpectatorsUpdated as onMultiSpectatorsUpdated,
    onDisconnect as onMultiDisconnect,
 } from "@/lib/multiplayerSocket";
 import { COOKIE_SESSION } from "@/lib/sharedAccount";
 import { reorderSlotsForTableLayout, getShortName } from "@/lib/playUtils";
-import type { CurrentTrickSlot, GameState, PlayEvent } from "@/types/game";
+import type {
+   CurrentTrickSlot,
+   GameState,
+   PlayEvent,
+   SpectatorSummary,
+} from "@/types/game";
 import {
    PLAY_PAGE_LAYOUT_CLASS,
    ROUND_BANNER_MS,
@@ -125,8 +132,13 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
    const [hostSeatOverride, setHostSeatOverride] = useState<number | null>(
       null
    );
+   const [spectators, setSpectators] = useState<SpectatorSummary>({
+      users: [],
+      guestCount: 0,
+   });
    useEffect(() => {
       setHostSeatOverride(null);
+      setSpectators({ users: [], guestCount: 0 });
    }, [gameId]);
    const [leavingLobby, setLeavingLobby] = useState(false);
    const [leaveError, setLeaveError] = useState<string | null>(null);
@@ -568,6 +580,9 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          if (data.host_seat !== undefined) {
             setHostSeatOverride(null);
          }
+         if (data.spectators) {
+            setSpectators(data.spectators);
+         }
          if (loadingRef.current) {
             setLoading(false);
             setState(data);
@@ -698,6 +713,9 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          if (data.host_seat !== undefined) {
             setHostSeatOverride(null);
          }
+         if (data.spectators) {
+            setSpectators(data.spectators);
+         }
          if (!pendingStateRef.current) {
             const current = stateRef.current;
             pendingStateRef.current =
@@ -767,6 +785,12 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          setHostSeatOverride(data.host_seat);
       });
 
+      const unsubSpectators = onMultiSpectatorsUpdated((data) => {
+         if (data?.spectators) {
+            setSpectators(data.spectators);
+         }
+      });
+
       const unsubDisconnect = onMultiDisconnect(() => {
          playInFlightRef.current = false;
          concedeInFlightRef.current = false;
@@ -826,6 +850,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
          unsubGameOver();
          unsubError();
          unsubHostChanged();
+         unsubSpectators();
          unsubDisconnect();
          unsubAchievements();
          unsubPlayAgain();
@@ -1741,6 +1766,7 @@ function MultiplayerGame({ gameId }: { gameId: string }) {
                               state.difficulty ? "Bots" : undefined
                            }
                         />
+                        <SpectatorsBox spectators={spectators} />
                         <InfoButton
                            className={styles.infoBtnInline}
                            onClick={() => setInfoModalOpen(true)}

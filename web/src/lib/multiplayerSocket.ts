@@ -9,7 +9,7 @@ import {
    resumeOnWake,
 } from "./transport";
 import { COOKIE_SESSION } from "./sharedAccount";
-import type { GameState, PlayEvent } from "@/types/game";
+import type { GameState, PlayEvent, SpectatorSummary } from "@/types/game";
 import type { GameStartedEvent } from "@/types/lobby";
 
 let socket: Socket | null = null;
@@ -27,6 +27,7 @@ type ErrorCb = (message: string) => void;
 type AchievementsUnlockedCb = (data: { newly_unlocked: string[] }) => void;
 type PlayAgainStartedCb = (event: GameStartedEvent) => void;
 type HostChangedCb = (data: { host_seat: number | null }) => void;
+type SpectatorsUpdatedCb = (data: { spectators: SpectatorSummary }) => void;
 
 const stateListeners: StateCb[] = [];
 const playListeners: PlayCb[] = [];
@@ -40,6 +41,7 @@ const idleWarningListeners: VoidCb[] = [];
 const achievementsUnlockedListeners: AchievementsUnlockedCb[] = [];
 const playAgainStartedListeners: PlayAgainStartedCb[] = [];
 const hostChangedListeners: HostChangedCb[] = [];
+const spectatorsUpdatedListeners: SpectatorsUpdatedCb[] = [];
 const disconnectListeners: VoidCb[] = [];
 
 export function connectMulti(
@@ -120,6 +122,9 @@ export function connectMulti(
    });
    socket.on("host_changed", (data: { host_seat: number | null }) => {
       hostChangedListeners.forEach((cb) => cb(data));
+   });
+   socket.on("spectators_updated", (data: { spectators: SpectatorSummary }) => {
+      spectatorsUpdatedListeners.forEach((cb) => cb(data));
    });
    socket.on("disconnect", () => {
       disconnectListeners.forEach((cb) => cb());
@@ -221,4 +226,5 @@ export const onAchievementsUnlocked = makeSubscriber(
 );
 export const onPlayAgainStarted = makeSubscriber(playAgainStartedListeners);
 export const onHostChanged = makeSubscriber(hostChangedListeners);
+export const onSpectatorsUpdated = makeSubscriber(spectatorsUpdatedListeners);
 export const onDisconnect = makeSubscriber(disconnectListeners);

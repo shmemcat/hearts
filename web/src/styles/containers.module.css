@@ -356,6 +356,16 @@
    }
 }
 
+/* Laptop & short-desktop viewport height scaling for play table */
+@media only screen and (min-width: 769px) and (max-height: 830px) {
+   .content-border-container:has([class*="playContent"]) {
+      --hearts-play-card-h: clamp(84px, calc(16px + 10.6dvh), 100px);
+      --hearts-play-card-w: calc(var(--hearts-play-card-h) * 0.72);
+      min-height: 0;
+      padding-bottom: clamp(36px, calc(-36px + 11.2dvh), 60px);
+   }
+}
+
 /* for mobile and mobile-sized windows */
 @media only screen and (max-width: 768px) {
    .desktop-only {
