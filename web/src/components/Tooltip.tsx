@@ -6,6 +6,7 @@ type TooltipProps = {
    open?: boolean;
    side?: "top" | "right" | "bottom" | "left";
    sideOffset?: number;
+   contentClassName?: string;
 };
 
 /** Inline styles so tooltip applies correctly when portaled to body (outside theme wrapper). */
@@ -27,6 +28,7 @@ export function Tooltip({
    open,
    side = "top",
    sideOffset = 6,
+   contentClassName,
 }: TooltipProps) {
    return (
       <TooltipPrimitive.Provider delayDuration={0}>
@@ -38,7 +40,8 @@ export function Tooltip({
                <TooltipPrimitive.Content
                   side={side}
                   sideOffset={sideOffset}
-                  style={tooltipStyle}
+                  className={contentClassName}
+                  style={contentClassName ? { zIndex: 9999 } : tooltipStyle}
                >
                   {content}
                </TooltipPrimitive.Content>

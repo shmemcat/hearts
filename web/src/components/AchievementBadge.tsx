@@ -17,7 +17,12 @@ export function AchievementBadge({ achievement }: Props) {
 
    return (
       <div className={styles.achievementItem}>
-         <Tooltip content={tooltipContent} side="top">
+         <Tooltip
+            content={tooltipContent}
+            side="top"
+            sideOffset={10}
+            contentClassName={styles.tooltipCard}
+         >
             <div
                className={`${styles.badge} ${
                   unlocked ? styles.badge_unlocked : styles.badge_locked
@@ -81,11 +86,8 @@ function getTooltipContent(a: ComputedAchievement) {
    if (def.secret) {
       return (
          <div className={styles.tooltipContent}>
-            <span className={styles.tooltipName}>{def.singleName}</span>
+            <strong className={styles.tooltipName}>{def.singleName}</strong>
             <span className={styles.tooltipDesc}>{def.singleDescription}</span>
-            {def.flavorText && (
-               <span className={styles.tooltipFlavor}>{def.flavorText}</span>
-            )}
          </div>
       );
    }
@@ -99,20 +101,28 @@ function getTooltipContent(a: ComputedAchievement) {
 
    return (
       <div className={styles.tooltipContent}>
-         {tierLabel && <span className={styles.tooltipTier}>{tierLabel}</span>}
-         <span className={styles.tooltipName}>
+         {tierLabel && tier && (
+            <span
+               className={`${styles.tooltipTier} ${
+                  styles[`tooltipTier_${tier}`]
+               }`}
+            >
+               {tierLabel}
+            </span>
+         )}
+         <strong className={styles.tooltipName}>
             {currentTierInfo?.name ?? def.tiers.bronze.name}
-         </span>
+         </strong>
          <span className={styles.tooltipDesc}>
             {currentTierInfo?.description ?? def.tiers.bronze.description}
          </span>
          {progress && (
-            <span className={styles.tooltipProgress}>{progress}</span>
+            <small className={styles.tooltipProgress}>{progress}</small>
          )}
          {nextTierInfo && (
-            <span className={styles.tooltipProgress}>
+            <small className={styles.tooltipProgress}>
                Next: {nextTierInfo.name} — {nextTierInfo.description}
-            </span>
+            </small>
          )}
       </div>
    );

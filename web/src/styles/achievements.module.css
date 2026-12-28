@@ -142,41 +142,92 @@
 
 /* ── Tooltip content ───────────────────────────────────────────────── */
 
+.tooltipCard {
+   width: 224px;
+   max-width: calc(100vw - 24px);
+   padding: 12px 14px;
+   border: 1px solid var(--inputboxborder);
+   border-radius: 10px;
+   background: var(--white);
+   color: var(--text);
+   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
+   text-align: left;
+   font-family: "appFont";
+   font-size: 11px;
+   font-weight: 400;
+   line-height: 1.4;
+   letter-spacing: 0.4px;
+   pointer-events: none;
+}
+
+:global(html[data-theme="dark"]) .tooltipCard {
+   background: var(--inputbox);
+   border-color: color-mix(in srgb, var(--lightpink) 30%, var(--inputbox));
+   color: var(--achievement-text);
+}
+
 .tooltipContent {
    display: flex;
    flex-direction: column;
-   gap: 2px;
+   gap: 3px;
 }
 
 .tooltipTier {
-   font-size: 10px;
+   font-family: "appFont";
+   font-size: 9px;
    font-weight: 900;
    text-transform: uppercase;
-   letter-spacing: 2px;
-   opacity: 0.6;
+   letter-spacing: 1.5px;
+   color: var(--link);
+}
+
+.tooltipTier_bronze {
+   color: color-mix(in srgb, var(--achievement-bronze) 82%, var(--text));
+}
+
+.tooltipTier_silver {
+   color: color-mix(in srgb, var(--achievement-silver) 72%, var(--text));
+}
+
+.tooltipTier_gold {
+   color: color-mix(in srgb, var(--achievement-gold) 78%, var(--text));
+}
+
+:global(html[data-theme="dark"]) .tooltipTier_bronze {
+   color: color-mix(in srgb, var(--achievement-bronze) 75%, #fff);
+}
+
+:global(html[data-theme="dark"]) .tooltipTier_silver {
+   color: var(--achievement-silver);
+}
+
+:global(html[data-theme="dark"]) .tooltipTier_gold {
+   color: var(--achievement-gold);
 }
 
 .tooltipName {
-   font-size: 14px;
+   font-family: "appFont";
+   font-size: 13px;
    font-weight: 700;
+   letter-spacing: 1px;
+   color: var(--header);
 }
 
 .tooltipDesc {
-   font-size: 12px;
-   opacity: 0.7;
-   font-weight: 600;
-}
-
-.tooltipFlavor {
+   font-family: "appFont";
    font-size: 11px;
-   opacity: 0.6;
-   font-weight: 500;
+   font-weight: 400;
+   letter-spacing: 0.4px;
+   color: inherit;
 }
 
 .tooltipProgress {
-   font-size: 11px;
-   opacity: 0.5;
+   font-family: "appFont";
+   font-size: 10px;
    font-weight: 600;
+   letter-spacing: 0.4px;
+   font-variant-numeric: tabular-nums;
+   color: var(--link);
    margin-top: 2px;
 }
 
