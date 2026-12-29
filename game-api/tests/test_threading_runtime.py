@@ -1209,3 +1209,194 @@ def test_malformed_websocket_upgrade_returns_400_and_never_leaks_eio_sessions(ap
         active_sids.clear()
         lobby_socket.cancel_all_lobby_timers()
         lobby.reset_store()
+
+
+def test_existing_sid_malformed_and_duplicate_websocket_upgrades_return_400(
+    app, monkeypatch
+):
+    import http.client
+    import json
+    import time
+    import simple_websocket
+    from werkzeug.serving import make_server
+    from wsproto.utilities import RemoteProtocolError
+
+    def raw_http_get_with_headers(port, path, headers, timeout=5):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        try:
+            conn.request("GET", path, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read()
+            return resp.status, dict(resp.getheaders()), body
+        finally:
+            conn.close()
+
+    def wait_for(predicate, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate():
+                return True
+            time.sleep(0.01)
+        return predicate()
+
+    lobby.reset_store()
+    lobby_socket.cancel_all_lobby_timers()
+    lobby_socket._sid_to_lobby.clear()
+
+    app.config["MAX_SOCKET_CONNECTIONS"] = 4
+    sio = app.extensions["socketio"].server
+    eio = sio.eio
+    active_sids = app.extensions["active_socket_sids"]
+    active_sids.clear()
+
+    server = make_server("127.0.0.1", 0, app, threaded=True)
+    port = server.server_port
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    try:
+        # Open an Engine.IO polling session.
+        poll_status, _poll_headers, poll_body = raw_http_get_with_headers(
+            port,
+            "/socket.io/?EIO=4&transport=polling",
+            {},
+        )
+        assert poll_status == 200
+        assert poll_body.startswith(b"0")
+        poll_sid = json.loads(poll_body[1:].decode("utf-8"))["sid"]
+        assert poll_sid in eio.sockets
+        assert not eio.sockets[poll_sid].upgraded
+        assert not eio.sockets[poll_sid].upgrading
+
+        ws_sid_path = f"/socket.io/?EIO=4&transport=websocket&sid={poll_sid}"
+        poll_sid_path = f"/socket.io/?EIO=4&transport=polling&sid={poll_sid}"
+
+        # (b) Existing polling sid upgraded with Upgrade: websocket only (no Connection: Upgrade),
+        #     Connection: keep-alive, or no headers returns 400 immediately without blocking in poll().
+        for headers in (
+            {"Upgrade": "websocket"},
+            {"Upgrade": "websocket", "Connection": "keep-alive"},
+            {},
+        ):
+            started = time.monotonic()
+            status, resp_headers, _body = raw_http_get_with_headers(
+                port, ws_sid_path, headers, timeout=2
+            )
+            elapsed = time.monotonic() - started
+            assert status == 400
+            assert elapsed < 1.0
+            assert resp_headers.get("Cache-Control") == "no-store"
+            assert resp_headers.get("X-Content-Type-Options") == "nosniff"
+            assert poll_sid in eio.sockets
+            assert not eio.sockets[poll_sid].closed
+            assert not eio.sockets[poll_sid].upgraded
+            assert not eio.sockets[poll_sid].upgrading
+
+        # (a) & (c) Existing polling sid upgraded with Upgrade: websocket + Connection: Upgrade
+        #     missing Sec-WebSocket-Version/Sec-WebSocket-Key or with invalid Sec-WebSocket-Version: 99
+        #     returns 400 (never 500) on both transport=websocket and transport=polling.
+        malformed_upgrade_headers = (
+            {"Upgrade": "websocket", "Connection": "Upgrade"},
+            {
+                "Upgrade": "websocket",
+                "Connection": "keep-alive, Upgrade",
+                "Sec-WebSocket-Version": "13",
+            },
+            {
+                "Upgrade": "websocket",
+                "Connection": "Upgrade",
+                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+            },
+            {
+                "Upgrade": "websocket",
+                "Connection": "Upgrade",
+                "Sec-WebSocket-Version": "99",
+                "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+            },
+        )
+        for path in (ws_sid_path, poll_sid_path):
+            for headers in malformed_upgrade_headers:
+                status, resp_headers, _body = raw_http_get_with_headers(
+                    port, path, headers, timeout=2
+                )
+                assert status == 400
+                assert resp_headers.get("Cache-Control") == "no-store"
+                assert resp_headers.get("X-Content-Type-Options") == "nosniff"
+                assert poll_sid in eio.sockets
+                assert not eio.sockets[poll_sid].closed
+                assert not eio.sockets[poll_sid].upgraded
+                assert not eio.sockets[poll_sid].upgrading
+
+        # WebSocketProtocolError (including wsproto RemoteProtocolError) raised mid-upgrade
+        # returns 400 and clears sock.upgrading so the session can still upgrade afterward.
+        poll_sock = eio.sockets[poll_sid]
+        real_upgrade = poll_sock._upgrade_websocket
+
+        def failing_upgrade(_environ, _start_response):
+            poll_sock.upgrading = True
+            raise RemoteProtocolError("Simulated malformed WebSocket upgrade")
+
+        valid_upgrade_headers = {
+            "Upgrade": "websocket",
+            "Connection": "Upgrade",
+            "Sec-WebSocket-Version": "13",
+            "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==",
+        }
+        monkeypatch.setattr(poll_sock, "_upgrade_websocket", failing_upgrade)
+        status, resp_headers, _body = raw_http_get_with_headers(
+            port, ws_sid_path, valid_upgrade_headers, timeout=2
+        )
+        monkeypatch.setattr(poll_sock, "_upgrade_websocket", real_upgrade)
+        assert status == 400
+        assert resp_headers.get("Cache-Control") == "no-store"
+        assert resp_headers.get("X-Content-Type-Options") == "nosniff"
+        assert poll_sid in eio.sockets
+        assert not poll_sock.closed
+        assert not poll_sock.upgraded
+        assert not poll_sock.upgrading
+
+        # Normal polling-to-WebSocket upgrade on the same sid still succeeds cleanly.
+        upgrade_url = f"ws://127.0.0.1:{port}{ws_sid_path}"
+        ws_upgraded = simple_websocket.Client.connect(upgrade_url)
+        try:
+            ws_upgraded.send("2probe")
+            assert ws_upgraded.receive(timeout=2) == "3probe"
+            ws_upgraded.send("5")
+            assert wait_for(
+                lambda: poll_sid in eio.sockets
+                and eio.sockets[poll_sid].upgraded
+                and not eio.sockets[poll_sid].upgrading
+            )
+
+            # Duplicate WebSocket upgrade on the already-upgraded sid returns 400 and
+            # leaves the live WebSocket session intact.
+            for dup_path in (ws_sid_path, poll_sid_path):
+                status, resp_headers, _body = raw_http_get_with_headers(
+                    port, dup_path, valid_upgrade_headers, timeout=2
+                )
+                assert status == 400
+                assert resp_headers.get("Cache-Control") == "no-store"
+                assert resp_headers.get("X-Content-Type-Options") == "nosniff"
+
+            assert poll_sid in eio.sockets
+            assert eio.sockets[poll_sid].upgraded
+        finally:
+            if ws_upgraded.connected:
+                ws_upgraded.close()
+    finally:
+        for sid in list(eio.sockets):
+            sock = eio.sockets.pop(sid, None)
+            if sock is not None:
+                sock.close(
+                    wait=False,
+                    abort=True,
+                    reason=eio.reason.SERVER_DISCONNECT,
+                )
+        if eio.service_task_event is not None:
+            eio.shutdown()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+        active_sids.clear()
+        lobby_socket.cancel_all_lobby_timers()
+        lobby.reset_store()

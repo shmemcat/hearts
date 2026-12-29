@@ -10,6 +10,7 @@ import inspect
 import json
 import secrets
 import threading
+from urllib.parse import parse_qs
 import uuid
 from engineio import exceptions as eio_exceptions
 from engineio import packet as eio_packet
@@ -754,13 +755,90 @@ def install_socket_dispatch(socketio, app=None):
         ]
         return bad
 
-    def _has_websocket_upgrade_headers(environ):
+    def _send_bad_websocket_request(
+        environ, start_response, message="Invalid websocket upgrade"
+    ):
+        bad = _bad_websocket_request(message)
+        cors_headers = []
+        if eio.cors_allowed_origins != []:
+            origin = environ.get("HTTP_ORIGIN")
+            allowed_origins = (
+                eio._cors_allowed_origins(environ) if origin else None
+            )
+            if (
+                not origin
+                or allowed_origins is None
+                or origin in allowed_origins
+            ):
+                cors_headers = eio._cors_headers(environ)
+        start_response(bad["status"], bad["headers"] + cors_headers)
+        return [bad["response"]]
+
+    def _is_websocket_upgrade_attempt(environ):
         upgrade = (environ.get("HTTP_UPGRADE") or "").strip().lower()
         connections = [
             part.strip().lower()
             for part in (environ.get("HTTP_CONNECTION") or "").split(",")
         ]
         return upgrade == "websocket" and "upgrade" in connections
+
+    def _has_websocket_upgrade_headers(environ):
+        if not _is_websocket_upgrade_attempt(environ):
+            return False
+        version = (environ.get("HTTP_SEC_WEBSOCKET_VERSION") or "").strip()
+        key = (environ.get("HTTP_SEC_WEBSOCKET_KEY") or "").strip()
+        return version == "13" and bool(key)
+
+    original_eio_handle_request = eio.handle_request
+
+    def guarded_eio_handle_request(environ, start_response):
+        upgrade_sock = None
+        if environ.get("REQUEST_METHOD") == "GET":
+            query = parse_qs(environ.get("QUERY_STRING", ""))
+            sid = query["sid"][0] if "sid" in query else None
+            transport = query.get("transport", ["polling"])[0]
+            upgrade_header = (environ.get("HTTP_UPGRADE") or "").strip().lower()
+            is_upgrade_attempt = _is_websocket_upgrade_attempt(environ)
+            if transport == "websocket" and not _has_websocket_upgrade_headers(
+                environ
+            ):
+                return _send_bad_websocket_request(environ, start_response)
+            if sid is not None:
+                if is_upgrade_attempt and not _has_websocket_upgrade_headers(
+                    environ
+                ):
+                    return _send_bad_websocket_request(environ, start_response)
+                if is_upgrade_attempt or upgrade_header == "websocket":
+                    sock = eio.sockets.get(sid)
+                    if sock is not None and (
+                        getattr(sock, "upgraded", False)
+                        or getattr(sock, "upgrading", False)
+                    ):
+                        return _send_bad_websocket_request(
+                            environ, start_response
+                        )
+                    if is_upgrade_attempt:
+                        upgrade_sock = sock
+        response_started = False
+
+        def tracking_start_response(*args, **kwargs):
+            nonlocal response_started
+            response_started = True
+            return start_response(*args, **kwargs)
+
+        try:
+            return original_eio_handle_request(environ, tracking_start_response)
+        except WebSocketProtocolError:
+            if (
+                upgrade_sock is not None
+                and not getattr(upgrade_sock, "upgraded", False)
+            ):
+                upgrade_sock.upgrading = False
+            if response_started:
+                raise
+            return _send_bad_websocket_request(environ, start_response)
+
+    eio.handle_request = guarded_eio_handle_request
 
     original_eio_connect = eio._handle_connect
     original_eio_connect_handler = eio.handlers.get("connect")
