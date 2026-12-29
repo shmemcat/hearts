@@ -49,4 +49,16 @@ describe("GameSeat", () => {
          unmount();
       }
    });
+
+   it("exposes full player name via title attribute and wraps desktop label for ellipsis truncation", () => {
+      const longName = "VeryLongPlayerUsernameExample (Bot)";
+      render(<GameSeat {...baseProps} name={longName} />);
+
+      const nameWrapper = screen.getByTitle(longName);
+      expect(nameWrapper.className).toContain("gameTableSeatName");
+
+      const nameText = screen.getByText(longName);
+      expect(nameText.className).toContain("gameTableSeatNameText");
+      expect(nameWrapper).toContainElement(nameText);
+   });
 });

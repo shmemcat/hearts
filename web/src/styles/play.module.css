@@ -313,7 +313,7 @@
 /* Four-position table: 0=bottom, 1=left, 2=top, 3=right (clockwise from user) */
 .gameTable {
    display: grid;
-   grid-template-columns: 1fr auto 1fr;
+   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
    grid-template-rows: auto 1fr auto;
    grid-template-areas:
       ".     seatTop    ."
@@ -321,6 +321,7 @@
       ".     seatBottom .";
    align-items: center;
    justify-items: center;
+   min-height: 424px;
    max-height: 440px;
    aspect-ratio: 1.5;
    margin: 0px auto 24px;

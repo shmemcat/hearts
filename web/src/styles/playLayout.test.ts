@@ -174,4 +174,101 @@ describe("Play layout responsive CSS invariants", () => {
       // Base .topBar keeps z-index: 25 above round banners and pass center.
       expect(playCss).toMatch(/\.topBar\s*\{[^}]*z-index:\s*25;/s);
    });
+
+   it("prevents narrow-tall desktop .gameTable collapse below full-size card, center, and seat height", () => {
+      const shortDesktopIdx = playCss.indexOf(
+         "@media only screen and (min-width: 769px) and (max-height: 830px)"
+      );
+      expect(shortDesktopIdx).toBeGreaterThan(-1);
+
+      const basePlayCss = playCss.slice(0, shortDesktopIdx);
+      const baseMinH = Number.parseInt(
+         extractRuleProperty(basePlayCss, ".gameTable", "min-height"),
+         10
+      );
+      const baseMaxH = Number.parseInt(
+         extractRuleProperty(basePlayCss, ".gameTable", "max-height"),
+         10
+      );
+      const baseCenterH = Number.parseInt(
+         extractRuleProperty(basePlayCss, ".tableCenter", "height"),
+         10
+      );
+
+      // Full-size trick cards (101px) + center (100px) + two 52px seats (40px content + 12px padding) + 16px turn-ring clearance.
+      const requiredFullHeight = 2 * 101 + baseCenterH + 2 * (40 + 12) + 16;
+
+      expect(baseMinH).toBeGreaterThanOrEqual(requiredFullHeight);
+      expect(baseMinH).toBeLessThanOrEqual(baseMaxH);
+      // Short-desktop media query appears after base .gameTable so its clamp overrides base min-height.
+      expect(shortDesktopIdx).toBeGreaterThan(playCss.indexOf(".gameTable {"));
+   });
+
+   it("bounds desktop seat names with ellipsis and minmax(0, 1fr) side columns", () => {
+      const shortDesktopIdx = playCss.indexOf(
+         "@media only screen and (min-width: 769px) and (max-height: 830px)"
+      );
+      const basePlayCss = playCss.slice(0, shortDesktopIdx);
+
+      const columns = extractRuleProperty(
+         basePlayCss,
+         ".gameTable",
+         "grid-template-columns"
+      );
+      expect(columns).toBe("minmax(0, 1fr) auto minmax(0, 1fr)");
+
+      const nameMaxWidth = extractRuleProperty(
+         gameSeatCss,
+         ".gameTableSeatName",
+         "max-width"
+      );
+      const pxMatch = nameMaxWidth.match(/(\d+(?:\.\d+)?)px/);
+      expect(pxMatch).not.toBeNull();
+      // 20px horizontal seat padding + name max-width <= 158px keeps seatTop clear of .topBar at >= 1086px.
+      expect(Number(pxMatch![1]) + 20).toBeLessThanOrEqual(158);
+      expect(
+         extractRuleProperty(gameSeatCss, ".gameTableSeatName", "overflow")
+      ).toBe("hidden");
+      expect(
+         extractRuleProperty(gameSeatCss, ".gameTableSeatName", "text-overflow")
+      ).toBe("ellipsis");
+
+      expect(
+         extractRuleProperty(gameSeatCss, ".gameTableSeatNameText", "min-width")
+      ).toBe("0");
+      expect(
+         extractRuleProperty(gameSeatCss, ".gameTableSeatNameText", "overflow")
+      ).toBe("hidden");
+      expect(
+         extractRuleProperty(
+            gameSeatCss,
+            ".gameTableSeatNameText",
+            "text-overflow"
+         )
+      ).toBe("ellipsis");
+      expect(
+         extractRuleProperty(
+            gameSeatCss,
+            ".gameTableSeatNameText",
+            "white-space"
+         )
+      ).toBe("nowrap");
+      expect(extractRuleProperty(gameSeatCss, ".seatIcon", "flex-shrink")).toBe(
+         "0"
+      );
+
+      const shortSeatIdx = gameSeatCss.indexOf(
+         "@media only screen and (min-width: 769px) and (max-height: 830px)"
+      );
+      const baseSeatCss = gameSeatCss.slice(0, shortSeatIdx);
+      expect(
+         extractRuleProperty(baseSeatCss, ".gameTableSeatLeft", "max-width")
+      ).toContain("100%");
+      expect(
+         extractRuleProperty(baseSeatCss, ".gameTableSeatRight", "max-width")
+      ).toContain("100%");
+      expect(
+         extractRuleProperty(gameSeatCss, ".gameTableSeatMobile", "max-width")
+      ).toBe("none");
+   });
 });

@@ -9,6 +9,8 @@
    padding: 6px 10px;
    border-radius: 12px;
    min-width: 70px;
+   max-width: 100%;
+   box-sizing: border-box;
 }
 .gameTableSeatBottom {
    grid-area: seatBottom;
@@ -22,11 +24,13 @@
    grid-area: seatLeft;
    justify-self: end;
    margin-right: 84px;
+   max-width: calc(100% - 84px);
 }
 .gameTableSeatRight {
    grid-area: seatRight;
    justify-self: start;
    margin-left: 84px;
+   max-width: calc(100% - 84px);
 }
 
 @media only screen and (min-width: 769px) and (max-height: 830px) {
@@ -42,12 +46,18 @@
          calc(var(--hearts-play-card-w, 72px) + 12px),
          84px
       );
+      max-width: calc(
+         100% - clamp(64px, calc(var(--hearts-play-card-w, 72px) + 12px), 84px)
+      );
    }
    .gameTableSeatRight {
       margin-left: clamp(
          64px,
          calc(var(--hearts-play-card-w, 72px) + 12px),
          84px
+      );
+      max-width: calc(
+         100% - clamp(64px, calc(var(--hearts-play-card-w, 72px) + 12px), 84px)
       );
    }
    .gameTableSeat {
@@ -57,6 +67,7 @@
 }
 
 .seatIcon {
+   flex-shrink: 0;
    font-size: 0.85em;
    opacity: 0.8;
    margin-right: 5px;
@@ -65,9 +76,19 @@
 .gameTableSeatName {
    display: inline-flex;
    align-items: center;
+   max-width: min(136px, 100%);
+   overflow: hidden;
+   text-overflow: ellipsis;
    font-weight: 600;
    font-size: 0.95rem;
    color: var(--header);
+   white-space: nowrap;
+}
+
+.gameTableSeatNameText {
+   min-width: 0;
+   overflow: hidden;
+   text-overflow: ellipsis;
    white-space: nowrap;
 }
 .gameTableSeatScore {
@@ -98,6 +119,7 @@
    margin: 0;
    padding: 8px 10px;
    min-width: auto;
+   max-width: none;
    gap: 2px;
 }
 

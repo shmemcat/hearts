@@ -103,9 +103,9 @@ export const GameSeat: React.FC<GameSeatProps> = ({
             isCurrentTurn ? styles.gameTableSeatYourTurn : ""
          }`}
       >
-         <span className={styles.gameTableSeatName}>
+         <span className={styles.gameTableSeatName} title={name}>
             <PlayerIcon name={name} icon={icon} className={styles.seatIcon} />
-            {name}
+            <span className={styles.gameTableSeatNameText}>{name}</span>
          </span>
          <span className={styles.gameTableSeatScore}>
             {score}
