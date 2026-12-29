@@ -415,14 +415,14 @@
    .phaseHint {
       position: fixed;
       bottom: calc(
-         clamp(124px, calc(124px + (100dvh - 667px) * 0.08), 146px) +
+         clamp(108px, calc(124px + (100dvh - 667px) * 0.16), 146px) +
             env(safe-area-inset-bottom, 0px)
       );
       left: 0;
       right: 0;
       z-index: 21;
-      font-size: 1.1rem;
-      margin-bottom: 12px;
+      font-size: clamp(0.95rem, 2.6dvh, 1.1rem);
+      margin-bottom: clamp(6px, 1.4dvh, 12px);
       text-align: center;
    }
    .roundSummaryBlock {

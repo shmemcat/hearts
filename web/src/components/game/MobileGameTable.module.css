@@ -2,13 +2,13 @@
 
 .container {
    --hearts-trick-card-w: clamp(
-      72px,
-      min(24.5vw, calc(72px + (100dvh - 667px) * 0.125)),
+      52px,
+      min(24.5vw, calc(72px + (100dvh - 667px) * 0.2)),
       104px
    );
    --hearts-trick-card-h: calc(var(--hearts-trick-card-w) * 1.4);
    --hearts-trick-w: clamp(
-      172px,
+      148px,
       min(
          calc(100vw - 48px - var(--hearts-trick-card-w) * 1.4),
          calc(var(--hearts-trick-card-w) * 2.28)
@@ -16,12 +16,12 @@
       238px
    );
    --hearts-trick-h: calc(var(--hearts-trick-card-h) * 1.45);
-   --hearts-seat-gap: clamp(8px, 1.3dvh, 14px);
+   --hearts-seat-gap: clamp(6px, 1.2dvh, 14px);
    position: relative;
    width: 100%;
-   height: clamp(390px, calc(100dvh - 224px), 708px);
-   margin-top: 6px;
-   min-height: 360px;
+   height: clamp(268px, calc(100dvh - 216px), 708px);
+   margin-top: clamp(2px, 0.8dvh, 6px);
+   min-height: 0;
 }
 
 /* ── Trick center area ────────────────────────────────── */
